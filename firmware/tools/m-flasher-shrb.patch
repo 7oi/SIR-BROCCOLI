@@ -1,0 +1,14 @@
+--- src/boards.rs
++++ src/boards.rs
+@@ -214,7 +214,10 @@
+         if let Some((m, _)) = idents.last() {
+             self.model_name = Some(m.clone());
+         }
+-        let name = if let Some(v) = find_after(&text, b"SLOOP ", |c| c.is_ascii_digit() || c == b'.') {
++        let name = if let Some(v) = find_after(&text, b"SMK-37 ELITE SHRB ", |c| c.is_ascii_digit() || c == b'.') {
++            // SHRUB port for the SMK-37 Elite: "SMK-37 ELITE SHRB 1.33.4"
++            format!("SMK-37 ELITE SHRB {v}")
++        } else if let Some(v) = find_after(&text, b"SLOOP ", |c| c.is_ascii_digit() || c == b'.') {
+             let mut n = format!("SLOOP {v}");
+             if self.model_name.as_deref().is_some_and(|m| m.starts_with("SMK")) {
+                 n += " (Snoop37)";
