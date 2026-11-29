@@ -69,7 +69,7 @@ pitch bend, USB MIDI to a DAW, and updating from one build to the next without l
 | 🔁 **One-press ARP** | **ARP** always turns the arpeggiator on or off and opens its page. **KNOB BANK + ARP** gives SHRUB's original press. |
 | 🎚️ **Wheels and pedal** | Pitch wheel = pitch bend · Mod wheel = CC1 (MOD WHEEL in SHRUB's matrix) · Pedal = sustain. |
 | 💾 **Safe updates** | Saves and wavetables are kept when you install a newer build. Factory calibration is never touched. |
-| 🎬 **DEMO build** | A separate firmware that plays a random, generated song on its own at power-on, with a new preset for every section. Good for videos and shop displays. Touch anything and it stops. |
+|stops. |
 | 🧰 **Open toolchain** | Package reader/writer, patch verifier, M-Flasher install-plan checker and full build scripts are all included. |
 
 ### Button map
