@@ -1,9 +1,9 @@
-"""Build SHRUB V1.59 for the M-VAVE SMK-37 Elite.
+"""Build SHRUB V1.60 for the M-VAVE SMK-37 Elite.
 
-Inputs (verified by SHA-256): SHRUB-V1.59.fwsc, the M-VAVE SMK-37 Elite 016 or
+Inputs (verified by SHA-256): SHRUB-V1.60.fwsc, the M-VAVE SMK-37 Elite 016 or
 SMK-37 Pro 016 .fwsc (only its boot area, ota.bin and package header are used;
 both give the same output), and the linked Elite layer (elite.elf, from
-build.sh). Output: SHRUB-Elite-V159.fwsc for M-Flasher (FLASH FIRMWARE), plus
+build.sh). Output: SHRUB-Elite-V160.fwsc for M-Flasher (FLASH FIRMWARE), plus
 app.bin and flash.bin for inspection.
 
 Every patch states the original bytes it replaces; a mismatch stops the build."""
@@ -12,22 +12,22 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from jlfw import Package, app_table, app_dec, app_enc, build_app_area, BOOT_AREA
 
-SHRUB_SHA = '314a12b7ff0bbae6b0e084cd3188b5f557b3be014448ba793d506e4e68377bad'   # SHRUB V1.59
+SHRUB_SHA = 'd14aa5f4f51c0f76ffda4d756f7cc66653ca500bdbc0d3d3c84dae1da475f930'   # SHRUB V1.60
 BASE_SHA = {'b2ee38abfef3ae922e4eecdb8a551e14345300ae6f270265feacd33b6ef99cb6': 'SMK-37 Elite 016',
             '2d98ce72530e71d617384963423820536f094501299e2cfec0a8d3c3fb6bcfb0': 'SMK-37 Pro 016'}
 XIP = 0x02000120                 # app.bin offset 0
-CODE_OFF = 0x8D850               # Elite layer inside app.bin (0xFF padding right after SHRUB's .data image)
+CODE_OFF = 0x8DA1C               # Elite layer inside app.bin (0xFF padding right after SHRUB's .data image)
 RES_PHYS = 0x95000               # RES1 wavetables (SHRUB expects 0xEA000)
 RES_XIP = 0x02000000 + RES_PHYS - 0x4000
 PKG_END = RES_PHYS + 0x12000     # package = firmware + RES1 only: updates keep SHRUB's saves
 MARKER_PHYS = 0xA7000            # elite_flash.c format marker, just above the package
-BUILD = 9
+BUILD = 12
 DEMO = os.environ.get('ELITE_DEMO') == '1'     # self-playing demo variant
 FADERS = os.environ.get('ELITE_FADERS') or '0'  # 0 off, 1 raw, 2 filtered (elite_panel.c)
 if FADERS not in ('0', '1', '2'): raise SystemExit('BUILD STOPPED: ELITE_FADERS must be 0, 1 or 2')
-VARIANT = ('d' if DEMO else 'b') + {'0': '', '1': 'r', '2': 'f'}[FADERS]
+VARIANT = ('x' if FADERS != '0' else 'd') if DEMO else {'0': 'b', '1': 'r', '2': 'f'}[FADERS]   # the identity has at most 19 characters
 SUFFIX = ('-DEMO' if DEMO else '') + {'0': '', '1': '-FADERS-RAW', '2': '-FADERS'}[FADERS]
-IDENTITY = f"SMK-37 Elite_159{VARIANT}{BUILD}"
+IDENTITY = f"SMK-37 Elite_160{VARIANT}{BUILD}"
 
 def die(msg):
     raise SystemExit('BUILD STOPPED: ' + msg)
@@ -51,7 +51,7 @@ NOP = b'\x00\x00'
 def main(shrub_path, elite_path, elf, tools, out):
     out = Path(out); out.mkdir(parents=True, exist_ok=True)
     sraw, eraw = Path(shrub_path).read_bytes(), Path(elite_path).read_bytes()
-    if sha(sraw) != SHRUB_SHA: die('SHRUB package is not V1.59 (FM-1_901)')
+    if sha(sraw) != SHRUB_SHA: die('SHRUB package is not V1.60 (FM-1_901)')
     if sha(eraw) not in BASE_SHA: die('M-VAVE package is not SMK-37 Elite 016 or SMK-37 Pro 016')
     sp, ep = Package(sraw), Package(eraw)
     sflash = sp.file('flash.bin')['data']
@@ -89,7 +89,8 @@ def main(shrub_path, elite_path, elf, tools, out):
     def s(name):
         if name not in sym: die('missing symbol ' + name)
         return sym[name]
-    # Offsets are SHRUB V1.59 app.bin offsets; V1.33 offsets in brackets (docs/porting-notes.md).
+    # Offsets are SHRUB V1.60 app.bin offsets; where they moved, V1.59 offsets follow in braces
+    # and V1.33 offsets in brackets (docs/porting-notes.md).
     # --- panel, LEDs, analog inputs: FM-1 routines become jumps into the Elite layer
     patch(0x141C, '7f04e29a', branch(0x141C, s('elite_tick'), 'goto'), 'panel tick -> Elite scanner')               # [0x11F6]
     patch(0x1816, '7a0441e0', branch(0x1816, s('elite_panel_init'), 'goto'), 'panel init -> Elite scanner init')   # [0x15EE]
@@ -110,27 +111,43 @@ def main(shrub_path, elite_path, elf, tools, out):
     patch(0x0E12, '00ef 800f', bytes.fromhex('30ef2000'), 'LCD DC high: PC8 -> PB5')   # [0x0D42]
     patch(0x0E16, 'c0ef 8000', bytes.fromhex('c0ef800f'), 'LCD CS low: PC7 -> PC8')    # [0x0D46]
     # --- no TRS MIDI IN on the Elite: keep the parser buffers, skip UART/PH7 setup. The
-    # UART's 256-byte receive buffer (0x1C0B300) is then free: shrub_v159.ld uses it.
+    # UART's 256-byte receive buffer (0x1C0B300) is then free: shrub_v160.ld uses it.
     patch(0x371C, 'c1ffb0010002', branch(0x371C, XIP + 0x37A0, 'goto') + NOP, 'UART MIDI IN off (PH7)')   # [0x269A]
     # --- SHRUB's own USB recovery (OCT- + OCT+ at power-on) leads to the FM-1 web
     # installer: disabled on the Elite. m-bootloader's recovery (SEQ REC) remains.
-    patch(0xB55C, 'bfead4ff', bytes.fromhex('4020') + NOP, 'SHRUB FM-1 recovery check off')   # [0x8D58]
+    patch(0xB5C4, 'bfead4ff', bytes.fromhex('4020') + NOP, 'SHRUB FM-1 recovery check off')   # {0xB55C} [0x8D58]
     # --- played key velocity
-    patch(0x10560, 'bfea0bf0', branch(0x10560, s('elite_key_note'), 'call'), 'key velocity: event value -> note on')   # [0xCC48]
-    patch(0xE626, 'bfead9fc', branch(0xE626, s('elite_noteon_vel'), 'call'), 'key velocity: engine + MIDI out')       # [0xB400]
-    patch(0x108E0, 'bfeae684', branch(0x108E0, s('elite_pop_hook'), 'call'), 'keyboard octave for extra keys')       # [0xCE00]
+    patch(0x10676, 'bfeaf8ef', branch(0x10676, s('elite_key_note'), 'call'), 'key velocity: event value -> note on')   # {0x10560} [0xCC48]
+    patch(0xE716, 'bfead9fc', branch(0xE716, s('elite_noteon_vel'), 'call'), 'key velocity: engine + MIDI out')       # {0xE626} [0xB400]
+    patch(0x109E8, 'bfea6284', branch(0x109E8, s('elite_pop_hook'), 'call'), 'keyboard octave for extra keys')       # {0x108E0} [0xCE00]
     patch(0x5AFE, '80d473614220c300', branch(0x5AFE, s('elite_splash_last'), 'goto') + NOP * 2, 'boot animation end -> broccoli label')   # [0x4A68]
     # --- Flash: accept the Elite chip IDs, relocate RES1, translate every access
     patch(0x3D3A, '10f80266', bytes.fromhex('10f802d6'), 'Flash ID: 0xB3 -> 0xEB (0x85 kept)')   # [0x2CB8]
-    for off, old in ((0xD22C, 0x020E6000), (0xD25C, 0x020E6000), (0xD296, 0x020E6020), (0xD2BA, 0x020E6020)):   # [0xA500..]
+    for off, old in ((0xD31C, 0x020E6000), (0xD34C, 0x020E6000), (0xD386, 0x020E6020), (0xD3AA, 0x020E6020)):   # {0xD22C..} [0xA500..]
         patch(off + 2, struct.pack('<I', old).hex(), struct.pack('<I', old - 0x020E6000 + RES_XIP), 'RES1 XIP address')
     # Cache flush of the RES1 window, in 32 KB units of the end address: 1045 (0x020A8000) covers 0x020A3000.
     if not (1045 << 15) >= RES_XIP + 0x12000 > (1044 << 15): die('RES1 cache flush bound')
-    patch(0xD256, '03ff1f24', bytes.fromhex('03ff1524'), 'RES1 cache flush end')   # [0xA52A]
-    tbl = 0x8D6FC      # .data image copied to 0x1C08000 [0x8A9AC]; V1.59 added a word at +4
+    patch(0xD346, '03ff1f24', bytes.fromhex('03ff1524'), 'RES1 cache flush end')   # {0xD256} [0xA52A]
+    tbl = 0x8D8C8      # .data image copied to 0x1C08000 {0x8D6FC} [0x8A9AC]; V1.59 added a word at +4
     for off, old, name in ((0x14, 0x01C0160C, 'elite_flash_erase'), (0x18, 0x01C01558, 'elite_flash_read'),
                            (0x1C, 0x01C01642, 'elite_flash_write')):
         patch(tbl + off, struct.pack('<I', old).hex(), struct.pack('<I', s(name)), 'Flash pointer -> ' + name)
+    # --- dead SHRUB code reused for rarely run layer functions (see shrub_v160.ld). Each hole
+    # starts right after the jump patched over the routine's first instruction above.
+    holes_used = {}
+    for sec, start, end, what in (('.hole_tick', 0x1420, 0x174C, 'panel tick body'),
+                                  ('.hole_mask', 0x1750, 0x17C2, 'key LED mask body'),
+                                  ('.hole_adc',  0x17C8, 0x1816, 'ADC body'),
+                                  ('.hole_init', 0x181A, 0x1956, 'panel init body')):
+        path = out / (sec[1:] + '.bin')
+        subprocess.run([str(Path(tools) / 'llvm-objcopy'), '-O', 'binary', '--only-section=' + sec, elf, str(path)],
+                       check=True)
+        code = path.read_bytes()
+        holes_used[sec] = f'{len(code)}/{end - start}'
+        if not code: continue
+        if s('__' + sec[1:]) != XIP + start: die(f'{sec} not linked at app+{start:#x}')
+        if len(code) > end - start: die(f'{sec} overflows its hole')
+        patch(start, bytes(app[start:start + len(code)]).hex(), code, f'dead SHRUB code ({what}) -> layer code')
 
     # --- package: app area + RES1 (storage is formatted once by the firmware)
     def region(name, addr, length, attr=0x92, index=0x81):
@@ -170,12 +187,12 @@ def main(shrub_path, elite_path, elf, tools, out):
     check = Package(pkg)
     if check.identity != IDENTITY or check.file('flash.bin')['data'] != bytes(flash): die('package check')
 
-    (out / f"SHRUB-Elite-V159-b{BUILD}{SUFFIX}.fwsc").write_bytes(pkg)
+    (out / f"SHRUB-Elite-V160-b{BUILD}{SUFFIX}.fwsc").write_bytes(pkg)
     (out / 'app.bin').write_bytes(app)
     (out / 'flash.bin').write_bytes(flash)
     report = dict(identity=IDENTITY, build=BUILD, faders=FADERS, package_sha256=sha(pkg), app_sha256=sha(bytes(app)),
                   app_bytes=len(app), layer_bytes=len(blob), layer_xip=hex(XIP + CODE_OFF),
-                  firmware_end=hex(BOOT_AREA + len(plain)), res1_phys=hex(RES_PHYS),
+                  firmware_end=hex(BOOT_AREA + len(plain)), res1_phys=hex(RES_PHYS), holes_used=holes_used,
                   flash_image_end=hex(PKG_END), base_package=BASE_SHA[sha(eraw)], patches=log,
                   table=[repr(e) for e in tab])
     (out / 'build.json').write_text(json.dumps(report, indent=1) + '\n')

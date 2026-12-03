@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: GPL-3.0-only WITH GPL-3.0-linking-exception
- * SHRUB V1.59 on the SMK-37 Elite: Flash address translation.
+ * SHRUB V1.60 on the SMK-37 Elite: Flash address translation (layout unchanged since V1.59).
  * SHRUB keeps the FM-1 layout internally; its three Flash function pointers
  * (0x01C08014 erase, 0x01C08018 read, 0x01C0801C write) point here instead of
  * at the SRAM primitives. The Elite's factory sectors are never reachable:

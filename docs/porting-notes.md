@@ -207,3 +207,84 @@ Build 1.59.9 passes every static check (patch disassembly, install plan against 
 boot area untouched, M-Flasher model and name), but it has not run on a unit. Check first: boot, saves (including
 an update from 1.33.8 with presets on it), velocity, octave on the outer keys, pads in every mode, DRUM pads (the
 engine now counts notes), and that the pads never turn red.
+
+## SHRUB V1.60
+
+V1.60 (`FM-1_901`, SHA-256 `d14aa5f4…5f930`) is a small step from V1.59: most code from about app+0xB000 on
+moved by 0x68 to 0x118 bytes, the image grew by 0x1CC bytes, and `res.bin` is unchanged. Every V1.59 site was
+mapped with the same n-gram anchoring and compared instruction by instruction. Unchanged: BSS, stacks, the
+panel block, the UI and MIDI state, the `.data` image contents (Flash pointers at +0x14/18/1C), the SRAM Flash
+primitives (0x1C0160C/1558/1642), the journal descriptor (20 sectors, 3 at 0xFC000), the Flash access check, and
+every hardware register used. The Flash layout is therefore the same as 1.59.9 (marker FMT2 at 0xA7000).
+
+| What | V1.59 | V1.60 |
+|---|---|---|
+| FM-1 recovery check | 0xB55C | 0xB5C4 |
+| key note call / engine note-on call / event pop call | 0x10560 / 0xE626 / 0x108E0 | 0x10676 / 0xE716 / 0x109E8 |
+| RES1 XIP constants / flush bound | 0xD22C…0xD2BA / 0xD256 | 0xD31C…0xD3AA / 0xD346 |
+| `.data` image / SRAM code image | 0x8D6FC / 0x80A20 | 0x8D8C8 / 0x80B80 (layer now at app+0x8DA1C) |
+| MIDI receive, note, engine on/off, note builder | 0xE20C, 0xE57A, 0xDFDC/0xDEE6, 0x22198 | 0xE2FC, 0xE66A, 0xE0CC/0xDFD6, 0x222A4 |
+| RAM copy end | 0x1C7BF80 | 0x1C7BFEC (still below 0x1C7C000) |
+
+The main loop frame grew by 8 bytes: the panel event is at sp+184 (velocity at sp+186) and the keyboard octave
+at sp+120. The drum view's LED mask (app+0x23A62) now also returns a drum-part mask through a pointer. The
+X0X view test (app+0x2391A) also requires UI +8 to be 0, which `xox_view()` now checks as well. The X0X step and
+part tables are at app+0x573DF / 0x573D4.
+
+New bindings for the X0X pad colours (read-only getters, as used by app+0x23A62): `shrub_seq_playing`
+(app+0x86F6), `shrub_drum_play_step` (app+0xAB4E), `shrub_drum_step_page` (app+0x23644). The playing step on the
+pads is `play_step - 16 * step_page` while playing.
+
+Size: the normal build ends at 0x94D20, filtered faders at 0x94F20 (224 bytes below RES1). The demo build
+only fits with `elite_panel.c` built with `-Os` (ends at 0x94E40). Package identities are now one letter plus the
+build number (`SMK-37 Elite_160b10`, `r10`, `f10`, `d10`), because M-Flasher allows at most 19 characters.
+
+### After the first 1.60.10 build (tested on an SMK-37 Pro)
+
+- Encoders: SHRUB always handles K6 (id 1, app+0x21D16): presets, or DRUM KIT (UI +11, popup "DRUM KIT",
+  app+0x21DB0) when, in a drum view (page 9, view byte != 0), HOME is held (UI +140, set and cleared by
+  app+0x23968) or step input is on (UI +104). K5 (id 0, app+0x21906) first offers the turn to app+0x215CE,
+  which takes it on most pages; in a drum view K5 selects the drum part. KNOB BANK + `<` / `>` sends a K6 click,
+  or a K5 click in a drum view (page 9, view byte != 0). KNOB BANK + OCT± in a drum view sets
+  UI +140, calls K6's handler directly with -1 / +1 and restores UI +140 (a first version only sent K6 events,
+  which changed the preset). 1.60.11 changed presets on KNOB BANK + `<` / `>` on an SMK-37 Pro.
+- X0X playhead: read in `elite_led_key` (the main loop's LED pass) instead of in `rgb_service`, which ran a
+  little later and sometimes saw the next step (wrong pad lit for a frame, often pad 1 at the wrap).
+- Pad LED frames: every pad flickered on each frame update while the pattern played. Probable cause (not
+  measured): the 36 zero lead bytes give only about 45 us of reset, so a glitch on the line when SPI1 is taken
+  over from the display was read as a data bit and shifted the frame. Each frame now sends the zero bytes,
+  holds the line low 300 us, sends the frame and holds low 300 us again before giving SPI1 back (about 0.6 ms
+  more per frame, at most one frame per 20 ms).
+- Size: normal 0x94DE0, raw faders 0x94E40, filtered faders exactly 0x95000 (no bytes left) before the dead
+  code reuse below. The demo is no longer built.
+
+### Dead SHRUB code reused for layer code
+
+Four FM-1 routines are only ever entered at their first instruction, and build_port.py replaces that
+instruction with a jump into the layer. The rest of each body never runs, so `shrub_v160.ld` places rarely
+run layer functions there (regions `HOLE_*`, output sections `.hole_*`). build_port.py copies each hole
+section to its own address, checks it against the linker symbol `__hole_*`, and logs it as a patch, so
+`verify_build.py` disassembles it with the others.
+
+| Hole (app.bin) | Size | Was | Now holds (normal build) |
+|---|---|---|---|
+| 0x1420–0x174C | 812 | FM-1 panel scanner tick, after the jump at 0x141C | `elite_panel_init`, `calibration_read`, `elite_lcd_regs` (744) |
+| 0x1750–0x17C2 | 114 | key LED mask, after 0x174C | `foreign_journal` (80) |
+| 0x17C8–0x1816 | 78 | ADC read, after the 6 bytes at 0x17C2 | `elite_flash_erase` (58) |
+| 0x181A–0x1956 | 316 | panel init, after 0x1816 | `elite_lcd_pins`, `erase_sector` (290) |
+
+How this was checked on V1.60, and must be checked again on any new SHRUB version:
+
+- No branch from outside a hole lands inside it, and no instruction loads an address inside it (whole image
+  scanned). 0x1956 (SHRUB's held-button read) and 0x198C onwards are still used, so the init hole stops at 0x1956.
+- Five 32-bit values in the data area fall inside these ranges (at 0x5A0E8, 0x67068, 0x503A4, 0x69B4A, 0x643EE).
+  They are packed byte tables, none points at a function start, and two are odd addresses.
+- The hole code is reached only through the patched entries (0x1816 → `elite_panel_init`, the LCD pin call at
+  0x0FC6 → `elite_lcd_pins`), the Flash pointer table (`elite_flash_erase`) and calls from the layer. Calls between
+  0x02001xxx and 0x0208xxxx are well inside the ±4 MB branch range.
+- Section names must match exactly. The scanner's cold functions are `.text.unlikely.<name>`, which the script
+  also lists. A function that is not found just stays in the main layer. A hole that overflows stops the link.
+
+Gain: the firmware area now ends at 0x94960 (normal), 0x949A0 (raw faders) and 0x94B60 (filtered faders), about
+1.15 KB earlier than before; filtered faders have about 1.2 KB left below RES1. Still unused: about 68, 34, 20 and
+26 bytes in the four holes.
