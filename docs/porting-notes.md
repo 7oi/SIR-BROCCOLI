@@ -255,4 +255,36 @@ build number (`SMK-37 Elite_160b10`, `r10`, `f10`, `d10`), because M-Flasher all
   over from the display was read as a data bit and shifted the frame. Each frame now sends the zero bytes,
   holds the line low 300 us, sends the frame and holds low 300 us again before giving SPI1 back (about 0.6 ms
   more per frame, at most one frame per 20 ms).
-- Size: normal 0x94DE0, raw faders 0x94E40, filtered faders exactly 0x95000 (no bytes left). The demo is no longer built.
+- Size: normal 0x94DE0, raw faders 0x94E40, filtered faders exactly 0x95000 (no bytes left) before the dead
+  code reuse below. The demo is no longer built.
+
+### Dead SHRUB code reused for layer code
+
+Four FM-1 routines are only ever entered at their first instruction, and build_port.py replaces that
+instruction with a jump into the layer. The rest of each body never runs, so `shrub_v160.ld` places rarely
+run layer functions there (regions `HOLE_*`, output sections `.hole_*`). build_port.py copies each hole
+section to its own address, checks it against the linker symbol `__hole_*`, and logs it as a patch, so
+`verify_build.py` disassembles it with the others.
+
+| Hole (app.bin) | Size | Was | Now holds (normal build) |
+|---|---|---|---|
+| 0x1420–0x174C | 812 | FM-1 panel scanner tick, after the jump at 0x141C | `elite_panel_init`, `calibration_read`, `elite_lcd_regs` (744) |
+| 0x1750–0x17C2 | 114 | key LED mask, after 0x174C | `foreign_journal` (80) |
+| 0x17C8–0x1816 | 78 | ADC read, after the 6 bytes at 0x17C2 | `elite_flash_erase` (58) |
+| 0x181A–0x1956 | 316 | panel init, after 0x1816 | `elite_lcd_pins`, `erase_sector` (290) |
+
+How this was checked on V1.60, and must be checked again on any new SHRUB version:
+
+- No branch from outside a hole lands inside it, and no instruction loads an address inside it (whole image
+  scanned). 0x1956 (SHRUB's held-button read) and 0x198C onwards are still used, so the init hole stops at 0x1956.
+- Five 32-bit values in the data area fall inside these ranges (at 0x5A0E8, 0x67068, 0x503A4, 0x69B4A, 0x643EE).
+  They are packed byte tables, none points at a function start, and two are odd addresses.
+- The hole code is reached only through the patched entries (0x1816 → `elite_panel_init`, the LCD pin call at
+  0x0FC6 → `elite_lcd_pins`), the Flash pointer table (`elite_flash_erase`) and calls from the layer. Calls between
+  0x02001xxx and 0x0208xxxx are well inside the ±4 MB branch range.
+- Section names must match exactly. The scanner's cold functions are `.text.unlikely.<name>`, which the script
+  also lists. A function that is not found just stays in the main layer. A hole that overflows stops the link.
+
+Gain: the firmware area now ends at 0x94960 (normal), 0x949A0 (raw faders) and 0x94B60 (filtered faders), about
+1.15 KB earlier than before; filtered faders have about 1.2 KB left below RES1. Still unused: about 68, 34, 20 and
+26 bytes in the four holes.

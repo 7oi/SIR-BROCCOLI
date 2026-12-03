@@ -49,7 +49,7 @@ checked before release:
 - every binary patch is disassembled and its jump target verified (`firmware/tools/verify_build.py`);
 - the release files are **byte-identical** to what `build.sh` produces from this source.
 
-> ⚠️ **1.60.11 (SHRUB V1.60) has not been tested on hardware yet.** Every check above passes. 1.59.9 and 1.60.10
+> ⚠️ **1.60.12 (SHRUB V1.60) has not been tested on hardware yet.** Every check above passes. 1.59.9, 1.60.10 and 1.60.11
 > have been played on an SMK-37 Pro. See [docs/porting-notes.md](docs/porting-notes.md#shrub-v160) for what
 > changed, and the stack guard below.
 
@@ -115,7 +115,7 @@ We'd rather tell you upfront. Every item here is a good first contribution.
 | **No key lights** | Hardware | The Elite keyboard has no LEDs, so SHRUB's key-light feedback (scale page, sequencer cursor) isn't shown. Mirroring it on the pads caused false lights, so it was removed. |
 | **Mod wheel resolution** | Minor | Single-step changes are ignored (except at the ends) to filter pad-induced noise. |
 | **Boot label background** | Cosmetic | The `broccoli` label appears on a plain background after the splash, without the tree. |
-| **M-Flasher shows "SMK-37 Elite 933"** | Cosmetic | M-Flasher only knows `MODEL_NNN` firmware names. `firmware/tools/m-flasher-shrb.patch` adds a rule for the full name `SMK-37 ELITE SHRB 1.60.11`. The demo shows as `939`. |
+| **M-Flasher shows "SMK-37 Elite 933"** | Cosmetic | M-Flasher only knows `MODEL_NNN` firmware names. `firmware/tools/m-flasher-shrb.patch` adds a rule for the full name `SMK-37 ELITE SHRB 1.60.12`. The demo shows as `939`. |
 | **SMK-37 Pro** | ⚠️ Little tested | 1.33.8 has been reported working on a Pro. The Pro's own M-VAVE package (`SMK-37 Pro_016`) gives byte-identical builds. Keep a backup and m-bootloader ready. |
 | **Red pads at rest (1.59.9+)** | Watch for it | SHRUB V1.59 and later need more RAM than V1.33, so part of the port's RAM is taken from the bottom of SHRUB's main stack. If the stack ever grows into it, the resting pads turn red and stay red until power-off. Please report it, with what you were doing. |
 | **Bluetooth MIDI, SHRUB editor over USB** | Untested | They come from SHRUB unchanged but were not checked on the Elite. |
@@ -135,7 +135,7 @@ flash backup taken right after.
    anything, even after a bad flash.
 2. Download **[M-Flasher](https://github.com/jvitkauskas/m-flasher)**.
 3. Connect the Elite and run **BACKUP FULL FLASH**, then keep that file somewhere safe.
-4. From [Releases](../../releases), get `SIR-BROCCOLI-1.60.11-SMK37-Elite.fwsc` (or the `-DEMO` file).
+4. From [Releases](../../releases), get `SIR-BROCCOLI-1.60.12-SMK37-Elite.fwsc` (or the `-DEMO` file).
 5. In M-Flasher choose **FLASH FIRMWARE**, select the file and check the plan before you flash:
    - the package covers `0x04000–0xA6FFF` (firmware + wavetables). Nothing at or above `0xA7000` is written;
    - bootloader, calibration, presets and MAC must stay **untouched**.

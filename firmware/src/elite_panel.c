@@ -775,17 +775,17 @@ extern uint8_t __elite_bss_u_start[], __elite_bss_u_end[];
 /* Firmware name for M-Flasher, which reads it from app.bin:
  *  - "SMK-37 Elite_933" is the MODEL_NNN form every M-Flasher understands
  *    (shown as "SMK-37 Elite 933"; 933 sorts above SHRUB's own FM-1_901);
- *  - "SMK-37 ELITE SHRB 1.60.11" is the full name (SHRUB 1.60, port build 11),
+ *  - "SMK-37 ELITE SHRB 1.60.12" is the full name (SHRUB 1.60, port build 12),
  *    shown by an M-Flasher with the rule in tools/m-flasher-shrb.patch. */
 #ifndef ELITE_DEMO
 #define ELITE_DEMO 0
 #endif
 #if ELITE_DEMO   /* self-playing demo build: "SMK-37 Elite 939" in M-Flasher */
 static const char elite_ident[] __attribute__((aligned(4))) =
-    "SMK-37 Elite_939\0SMK-37 ELITE SHRB 1.60.11";
+    "SMK-37 Elite_939\0SMK-37 ELITE SHRB 1.60.12";
 #else
 static const char elite_ident[] __attribute__((aligned(4))) =
-    "SMK-37 Elite_933\0SMK-37 ELITE SHRB 1.60.11";
+    "SMK-37 Elite_933\0SMK-37 ELITE SHRB 1.60.12";
 #endif
 volatile const char *elite_ident_ref;
 volatile int elite_format_result;

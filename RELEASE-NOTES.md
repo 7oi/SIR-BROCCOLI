@@ -1,14 +1,14 @@
-# SIR BROCCOLI 1.60.11 — SHRUB V1.60
+# SIR BROCCOLI 1.60.12 — SHRUB V1.60
 
 SHRUB V1.60 by Xfer Records on the M-VAVE SMK-37 Elite.
 
 ## Files
 | File | What |
 |---|---|
-| `SIR-BROCCOLI-1.60.11-SMK37-Elite.fwsc` | Firmware. Package `SMK-37 Elite_160b11`, covers 0x04000–0xA6FFF |
-| `SIR-BROCCOLI-1.60.11-SMK37-Elite-FADERS.fwsc` | Faders 1–4 on, filtered (`SMK-37 Elite_160f11`) |
-| `SIR-BROCCOLI-1.60.11-SMK37-Elite-FADERS-RAW.fwsc` | Faders 1–4 on, unfiltered, shows the pad/fader crosstalk (`SMK-37 Elite_160r11`) |
-| `SIR-BROCCOLI-1.60.11-SMK37-Elite-DEMO.fwsc` | Self-playing demo (`SMK-37 Elite_160d11`) |
+| `SIR-BROCCOLI-1.60.12-SMK37-Elite.fwsc` | Firmware. Package `SMK-37 Elite_160b12`, covers 0x04000–0xA6FFF |
+| `SIR-BROCCOLI-1.60.12-SMK37-Elite-FADERS.fwsc` | Faders 1–4 on, filtered (`SMK-37 Elite_160f12`) |
+| `SIR-BROCCOLI-1.60.12-SMK37-Elite-FADERS-RAW.fwsc` | Faders 1–4 on, unfiltered, shows the pad/fader crosstalk (`SMK-37 Elite_160r12`) |
+| `SIR-BROCCOLI-1.60.12-SMK37-Elite-DEMO.fwsc` | Self-playing demo (`SMK-37 Elite_160d12`) |
 
 ## Changes
 - Base firmware SHRUB V1.60. Flash and RAM layout are unchanged from 1.59.9, so updating keeps the saves.
@@ -17,7 +17,9 @@ SHRUB V1.60 by Xfer Records on the M-VAVE SMK-37 Elite.
 - Fixed: the playhead colour could land on the wrong pad for a frame (often pad 1).
 - Pad LED frames now give the LEDs a full reset before and after each frame (meant to stop all pads flickering
   while a pattern plays).
-- 1.60.10 was tested on an SMK-37 Pro.
+- 1.60.10 and 1.60.11 were tested on an SMK-37 Pro.
+- 1.60.12: rarely run layer code moved into dead FM-1 code inside SHRUB's image (about 1.15 KB freed below the
+  wavetables); KNOB BANK + `<` / `>` selects the drum part in the drum views; KNOB BANK + OCT± changes the drum kit.
 - Since 1.59.9: KNOB BANK + `<` / `>` steps presets, X0X steps on the pads, fader test builds.
 
 **Install m-bootloader and make a full backup before flashing.**

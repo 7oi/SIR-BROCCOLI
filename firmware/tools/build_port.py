@@ -21,7 +21,7 @@ RES_PHYS = 0x95000               # RES1 wavetables (SHRUB expects 0xEA000)
 RES_XIP = 0x02000000 + RES_PHYS - 0x4000
 PKG_END = RES_PHYS + 0x12000     # package = firmware + RES1 only: updates keep SHRUB's saves
 MARKER_PHYS = 0xA7000            # elite_flash.c format marker, just above the package
-BUILD = 11
+BUILD = 12
 DEMO = os.environ.get('ELITE_DEMO') == '1'     # self-playing demo variant
 FADERS = os.environ.get('ELITE_FADERS') or '0'  # 0 off, 1 raw, 2 filtered (elite_panel.c)
 if FADERS not in ('0', '1', '2'): raise SystemExit('BUILD STOPPED: ELITE_FADERS must be 0, 1 or 2')
@@ -132,6 +132,22 @@ def main(shrub_path, elite_path, elf, tools, out):
     for off, old, name in ((0x14, 0x01C0160C, 'elite_flash_erase'), (0x18, 0x01C01558, 'elite_flash_read'),
                            (0x1C, 0x01C01642, 'elite_flash_write')):
         patch(tbl + off, struct.pack('<I', old).hex(), struct.pack('<I', s(name)), 'Flash pointer -> ' + name)
+    # --- dead SHRUB code reused for rarely run layer functions (see shrub_v160.ld). Each hole
+    # starts right after the jump patched over the routine's first instruction above.
+    holes_used = {}
+    for sec, start, end, what in (('.hole_tick', 0x1420, 0x174C, 'panel tick body'),
+                                  ('.hole_mask', 0x1750, 0x17C2, 'key LED mask body'),
+                                  ('.hole_adc',  0x17C8, 0x1816, 'ADC body'),
+                                  ('.hole_init', 0x181A, 0x1956, 'panel init body')):
+        path = out / (sec[1:] + '.bin')
+        subprocess.run([str(Path(tools) / 'llvm-objcopy'), '-O', 'binary', '--only-section=' + sec, elf, str(path)],
+                       check=True)
+        code = path.read_bytes()
+        holes_used[sec] = f'{len(code)}/{end - start}'
+        if not code: continue
+        if s('__' + sec[1:]) != XIP + start: die(f'{sec} not linked at app+{start:#x}')
+        if len(code) > end - start: die(f'{sec} overflows its hole')
+        patch(start, bytes(app[start:start + len(code)]).hex(), code, f'dead SHRUB code ({what}) -> layer code')
 
     # --- package: app area + RES1 (storage is formatted once by the firmware)
     def region(name, addr, length, attr=0x92, index=0x81):
@@ -176,7 +192,7 @@ def main(shrub_path, elite_path, elf, tools, out):
     (out / 'flash.bin').write_bytes(flash)
     report = dict(identity=IDENTITY, build=BUILD, faders=FADERS, package_sha256=sha(pkg), app_sha256=sha(bytes(app)),
                   app_bytes=len(app), layer_bytes=len(blob), layer_xip=hex(XIP + CODE_OFF),
-                  firmware_end=hex(BOOT_AREA + len(plain)), res1_phys=hex(RES_PHYS),
+                  firmware_end=hex(BOOT_AREA + len(plain)), res1_phys=hex(RES_PHYS), holes_used=holes_used,
                   flash_image_end=hex(PKG_END), base_package=BASE_SHA[sha(eraw)], patches=log,
                   table=[repr(e) for e in tab])
     (out / 'build.json').write_text(json.dumps(report, indent=1) + '\n')

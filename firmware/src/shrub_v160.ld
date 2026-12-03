@@ -30,6 +30,17 @@ MEMORY {
    * 0x1C08000 at boot). The firmware area must end below RES1 (Flash 0x95000):
    * build_port.py checks it exactly. */
   XIP  (rx)  : ORIGIN = 0x0208DB3C, LENGTH = 0x3600
+  /* Dead SHRUB code. These FM-1 routines are entered only at their first
+   * instruction, which build_port.py turns into a jump to the Elite layer; the
+   * rest of each body never runs. Nothing else in V1.60 branches into them or
+   * loads their addresses (checked over the whole image; the few 32-bit data
+   * values in these ranges are packed tables). The holes start after the patched
+   * jump. Rarely used layer functions live here; the linker stops if one grows
+   * past its hole. */
+  HOLE_TICK (rx) : ORIGIN = 0x02001540, LENGTH = 0x32C   /* app+0x1420-0x174C, panel tick (patched at 0x141C) */
+  HOLE_MASK (rx) : ORIGIN = 0x02001870, LENGTH = 0x72    /* app+0x1750-0x17C2, key LED mask (0x174C) */
+  HOLE_ADC  (rx) : ORIGIN = 0x020018E8, LENGTH = 0x4E    /* app+0x17C8-0x1816, ADC read (0x17C2) */
+  HOLE_INIT (rx) : ORIGIN = 0x0200193A, LENGTH = 0x13C   /* app+0x181A-0x1956, panel init (0x1816) */
   /* After SHRUB's BSS (0x1C0A160-0x1C713C4). The main stack (0x1C71500-0x1C73800,
    * filled with 0x57AC57AC at boot) starts 0x13C bytes higher: the part of RAMA
    * above 0x1C71500 is taken from the bottom of that stack. elite_panel.c
@@ -43,6 +54,10 @@ MEMORY {
   RAMU (rw)  : ORIGIN = 0x01C0B300, LENGTH = 0x100
 }
 SECTIONS {
+  .hole_tick : { __hole_tick = .; *(.text.elite_panel_init) *(.text.calibration_read .text.unlikely.calibration_read) *(.text.elite_lcd_regs) } > HOLE_TICK
+  .hole_mask : { __hole_mask = .; *(.text.foreign_journal) } > HOLE_MASK
+  .hole_adc  : { __hole_adc = .;  *(.text.elite_flash_erase) } > HOLE_ADC
+  .hole_init : { __hole_init = .; *(.text.elite_lcd_pins) *(.text.erase_sector) } > HOLE_INIT
   .text : { __elite_text_start = .; *(.text .text.*) } > XIP
   .rodata : { *(.rodata .rodata.* .srodata .srodata.*) *(.data.smk37_scan) } > XIP
   .data : { __elite_data_start = .; *(.data .data.* .sdata .sdata.*); . = ALIGN(4); __elite_data_end = .; } > RAMA AT> XIP
