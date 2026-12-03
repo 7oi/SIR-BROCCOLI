@@ -150,40 +150,75 @@ flash backup taken right after.
 
 ---
 
-## 🛠️ Build from source
+## 🛠️ Build it yourself
 
-You need:
+You don't need to be a programmer for this: it's a handful of steps in a terminal window. The build script finds
+your files, downloads the compiler the first time (after asking), checks everything and tells you which file to
+flash.
 
-- **pi32v2-llvm**: [jvitkauskas/pi32v2-llvm](https://github.com/jvitkauskas/pi32v2-llvm) (tested at commit
-  `60b0340`, the prebuilt release `pi32v2-23.1.5-5`). `TC` must point to its `bin` folder (`clang`, `ld.lld`,
-  `llvm-nm`, `llvm-objdump`, `llvm-objcopy`).
-- **Python 3**.
-- The two original firmware packages, which are not in this repository:
-  - SHRUB V1.60 for the FM-1 (`.fwsc`, from shrub.audio), SHA-256
-    `d14aa5f4f51c0f76ffda4d756f7cc66653ca500bdbc0d3d3c84dae1da475f930`
-  - one M-VAVE package (`.fwsc`): only its boot area, `ota.bin` and header are used, and both give the same
-    output:
-    - SMK-37 Elite 016, SHA-256 `b2ee38abfef3ae922e4eecdb8a551e14345300ae6f270265feacd33b6ef99cb6`
-    - SMK-37 Pro 016, SHA-256 `2d98ce72530e71d617384963423820536f094501299e2cfec0a8d3c3fb6bcfb0`
+**You need:**
 
-```sh
-cd firmware
-TC=/path/to/pi32v2-llvm/bin ./build.sh SHRUB-V1.60.fwsc SMK-37_Elite_016.fwsc out
-TC=/path/to/pi32v2-llvm/bin ELITE_DEMO=1 ./build.sh SHRUB-V1.60.fwsc SMK-37_Elite_016.fwsc out-demo
-TC=/path/to/pi32v2-llvm/bin ELITE_FADERS=1 ./build.sh SHRUB-V1.60.fwsc SMK-37_Elite_016.fwsc out-faders-raw
-TC=/path/to/pi32v2-llvm/bin ELITE_FADERS=2 ./build.sh SHRUB-V1.60.fwsc SMK-37_Elite_016.fwsc out-faders
-python3 tools/verify_build.py out "$TC"        # every patch site disassembled and checked
-```
+- **Linux or macOS.** On Windows, use [WSL](https://learn.microsoft.com/windows/wsl/install) (Ubuntu) and follow
+  the Linux steps inside it.
+- **Python 3**, **curl** and **xz**. Most Linux systems have them; on Ubuntu/Debian:
+  `sudo apt install python3 curl xz-utils`. On macOS, run `xcode-select --install` once if `python3` is missing.
+- **Two firmware files that this repository can't include:**
+  - **SHRUB V1.60** for the FM-1 (a `.fwsc` file), from [shrub.audio](https://shrub.audio/);
+  - the **M-VAVE firmware** for your keyboard: **SMK-37 Elite 016** or **SMK-37 Pro 016** (a `.fwsc` file, from
+    M-VAVE). Either works, and both give the same result. Only its startup area and file header are used.
 
-`build_port.py` checks the SHA-256 of both inputs and the original bytes under every patch. If anything differs,
-it stops.
+**Steps:**
 
-To check an install plan against a backup **before** flashing (uses M-Flasher's own format code):
+1. Download this repository (green **Code** button > **Download ZIP**, then unzip it), or `git clone` it.
+2. Put the two `.fwsc` files in the `firmware` folder. Their file names don't matter: the script recognises them
+   by their contents.
+3. Open a terminal in the `firmware` folder and run:
 
-```sh
-cd tools/mfcheck && cargo build --release
-./target/release/mfcheck ../../firmware/out/SHRUB-Elite-V160-b10.fwsc my-backup.bin
-```
+   ```sh
+   ./build.sh
+   ```
+
+4. The first time, it asks to download the compiler (about 60 MB, into `firmware/.toolchain`). Press **Enter**.
+5. When it says **Done**, your firmware is in `firmware/out/`, for example `SHRUB-Elite-V160-b12.fwsc`. Flash it as
+   described in [Install](#-install).
+
+If something is missing or wrong (a file, the wrong SHRUB version, the compiler), the script stops and says what
+to do. It never touches your keyboard: flashing is always done by you, in M-Flasher.
+
+**Other builds:**
+
+| Command | What you get |
+|---|---|
+| `./build.sh` | the normal firmware (faders off) |
+| `./build.sh --faders filtered` | faders 1–4 on, with the pad crosstalk filter |
+| `./build.sh --faders raw` | faders 1–4 on, unfiltered (to see the problem described in the bug zoo) |
+| `./build.sh --all` | all three, each in its own folder under `out/`, with copies of the files in `out/` |
+| `./build.sh --out myfolder` | put the result somewhere else |
+| `./build.sh --get-toolchain` | only download the compiler |
+| `./build.sh --help` | all options |
+
+### For developers
+
+- **Compiler:** [pi32v2-llvm](https://github.com/jvitkauskas/pi32v2-llvm), tested at commit `60b0340` (prebuilt
+  release `pi32v2-23.1.5-5`, which `build.sh` downloads and checks against the release's `SHA256SUMS`). To use
+  your own, set `TC` to its `bin` folder (`clang`, `ld.lld`, `llvm-nm`, `llvm-objcopy`, `llvm-objdump`). `build.sh`
+  also finds `pi32v2-clang` on the `PATH`.
+- **Inputs** (checked by SHA-256 in `firmware/tools/build_port.py`, found by `firmware/tools/find_inputs.py`):
+  - SHRUB V1.60 (`FM-1_901`): `d14aa5f4f51c0f76ffda4d756f7cc66653ca500bdbc0d3d3c84dae1da475f930`
+  - SMK-37 Elite 016: `b2ee38abfef3ae922e4eecdb8a551e14345300ae6f270265feacd33b6ef99cb6`
+  - SMK-37 Pro 016: `2d98ce72530e71d617384963423820536f094501299e2cfec0a8d3c3fb6bcfb0`
+- **Older command form**, still supported:
+  `TC=/path/to/pi32v2-llvm/bin ELITE_FADERS=2 ./build.sh SHRUB.fwsc MVAVE.fwsc OUTDIR`
+  (`ELITE_FADERS` 0/1/2; `ELITE_DEMO=1` or `--demo` for the self-playing demo, which may not fit in the flash).
+- **Checks:** `build_port.py` stops if an input or the original bytes under any patch differ. `build.sh` then
+  runs `tools/verify_build.py`, which disassembles every patch site and checks each jump target. Its full report
+  is in `out/verify.log`, and the build details are in `out/build.json`.
+- **Install-plan check against a backup** of your unit, before flashing (uses M-Flasher's own format code):
+
+  ```sh
+  cd tools/mfcheck && cargo build --release
+  ./target/release/mfcheck ../../firmware/out/SHRUB-Elite-V160-b12.fwsc my-backup.bin
+  ```
 
 ### How it works (short version)
 

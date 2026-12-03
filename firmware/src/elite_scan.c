@@ -383,7 +383,7 @@ static __attribute__((cold, minsize, noinline)) void scan_init(void)
 static volatile s16 slowadcval[SLOW_ADC_CNT] = {[4]=-1};//踏板、电池、两个基准
 static u8  fastadcflag = 0;
 static u8  slowadcflag = 0;
-static u32 adc_con = 0;
+static u32 adc_con __attribute__((unused)) = 0;   /* kept from smk37_open, unused here */
 
 //--------------------pad--------------------
 s16 padgate[PAD_CNT];
