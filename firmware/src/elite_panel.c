@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: GPL-3.0-only WITH GPL-3.0-linking-exception
- * SHRUB V1.59 on the M-VAVE SMK-37 Elite: panel layer.
+ * SHRUB V1.60 on the M-VAVE SMK-37 Elite: panel layer.
  * Replaces SHRUB's FM-1 scanner, LEDs, analog inputs and display setup with the
  * Elite board (M-VAVE smk37_open scanner, LED map and display init). Events are
  * delivered in SHRUB's own panel format, so every SHRUB page and shortcut works
@@ -231,7 +231,7 @@ static uint8_t pad_xox_key[16];      /* key id + 1 held by a pad in the X0X view
 static int xox_view(void)
 {
     return SHRUB_PAGE == SHRUB_PAGE_DRUM && SHRUB_DRUM_VIEW == SHRUB_DRUM_X0X
-        && !SHRUB_UI_MODE_A && !SHRUB_UI_MODE_B;
+        && !SHRUB_UI_MODE_A && !SHRUB_UI_MODE_B && !SHRUB_UI_STATE8;
 }
 
 static void pad_play(unsigned p, unsigned velocity)
@@ -403,15 +403,32 @@ void smk37_control_event(unsigned kind, unsigned id, int value)
                 for (unsigned i = 0; i < 4; ++i) fader_sent[i] = 255;
 #endif
                 show_banks(); break;
-            /* < / >: pad mode. SHIFT (KNOB BANK held) + < / >: previous / next
-             * preset, as one click of SHRUB's PRESETS knob (K5). */
+            /* < / >: pad mode. SHIFT (KNOB BANK held) + < / >: one click of K6
+             * (previous / next preset); in a drum view one click of K5 instead,
+             * which selects the drum part there. */
             case EB_LEFT:
-                if (SHIFT_HELD()) shrub_event_push(SHRUB_EV_ENCODER, 0, 0xFFu);
-                else pad_mode_step(-1);
-                break;
             case EB_RIGHT:
-                if (SHIFT_HELD()) shrub_event_push(SHRUB_EV_ENCODER, 0, 1u);
-                else pad_mode_step(1);
+                if (SHIFT_HELD())
+                    shrub_event_push(SHRUB_EV_ENCODER,
+                                     SHRUB_PAGE == SHRUB_PAGE_DRUM && SHRUB_DRUM_VIEW ? SHRUB_ENC_K5 : SHRUB_ENC_K6,
+                                     id == EB_LEFT ? 0xFFu : 1u);
+                else pad_mode_step(id == EB_LEFT ? -1 : 1);
+                break;
+            /* SHIFT + OCT- / OCT+ in a drum view: previous / next DRUM KIT, as SHRUB
+             * does for K6 with HOME held there: HOME's "held" flag is set around a
+             * direct call of K6's handler. This runs in SHRUB's main loop (panel
+             * tick), as SHRUB's own event handling does. Otherwise OCT- / OCT+. */
+            case EB_OCT_DOWN:
+            case EB_OCT_UP:
+                if (SHIFT_HELD() && SHRUB_PAGE == SHRUB_PAGE_DRUM && SHRUB_DRUM_VIEW) {
+                    uint8_t home_held = SHRUB_DRUM_HOME_HELD;
+                    SHRUB_DRUM_HOME_HELD = 1;
+                    shrub_k6_turn(id == EB_OCT_DOWN ? -1 : 1);
+                    SHRUB_DRUM_HOME_HELD = home_held;
+                    break;
+                }
+                phys_target[id] = button_map[id];
+                if (phys_target[id] != NO_BUTTON) shrub_button(phys_target[id], 1);
                 break;
             case EB_ARP:
                 /* SHRUB: the first ARP press opens the arp page, the next one
@@ -514,10 +531,23 @@ void elite_led_button(unsigned id, unsigned on)
     if (id < 14) smk37_led(button_led[id], on);
 }
 /* app+0x198C [0x175E]: one key LED (sounding notes, cursor). */
+/* The X0X playing step as SHRUB saw it when it computed these LEDs. It is read
+ * here, in the same main-loop pass as SHRUB's mask (app+0xF996), and not later
+ * in rgb_service(): the sequencer moves on in between, and a fresh read put the
+ * playhead colour on the wrong pad for a frame (often pad 1, at the wrap). Every
+ * step change flips at least the old and the new playing step, so this runs on
+ * every step. */
+static int8_t xox_head = -1;
 void elite_led_key(unsigned id, unsigned on)
 {
     if (id > 26) return;
     if (on) key_leds_forced |= 1u << id; else key_leds_forced &= ~(1u << id);
+    int head = -1;
+    if (xox_view() && shrub_seq_playing()) {
+        head = shrub_drum_play_step() - 16 * shrub_drum_step_page();
+        if (head < 0 || head > 15) head = -1;
+    }
+    xox_head = (int8_t)head;
 }
 /* app+0x174C [0x1524]: r0 = LED brightness (0, 24..144), r1 = 0 when nothing is lit,
  * r2 = 27-bit key mask (scale / layout), r3 = group. */
@@ -548,11 +578,15 @@ static void rgb_set(unsigned id, uint32_t rgb)
  * range (at most 0x30 a channel), which keeps the USB supply quiet. */
 #define PAD_TOUCH 0x183008u
 #define PAD_STACK_ALARM 0x300000u
-#define PAD_STEP_ON  0x281800u   /* X0X view: step set (amber) */
-#define PAD_STEP_OFF 0x000208u   /* X0X view: step not set */
+/* X0X view colours. SHRUB marks the playing step by inverting its key LED;
+ * here it gets its own colour and the step's real state stays visible. */
+#define PAD_STEP_ON       0x281800u   /* step set (amber) */
+#define PAD_STEP_OFF      0x000208u   /* step not set (dim blue) */
+#define PAD_STEP_HEAD_ON  0x303018u   /* playing step, set (bright yellow-white) */
+#define PAD_STEP_HEAD_OFF 0x101010u   /* playing step, not set (dim white) */
 static const uint32_t pad_rest[PAD_MODES] = {0x000420u, 0x000C20u, 0x080220u, 0x001218u};
 
-/* Main stack guard. On SHRUB V1.59 the layer's RAM (RAMA in shrub_v159.ld)
+/* Main stack guard. Since SHRUB V1.59 the layer's RAM (RAMA in shrub_v160.ld)
  * reaches about 1.5 KB into the bottom of SHRUB's main stack (0x1C71500-
  * 0x1C73800), which SHRUB fills with 0x57AC57AC at boot. If SHRUB ever runs the
  * stack down to the words just above RAMA, the resting pads turn red for good
@@ -578,14 +612,34 @@ static void stack_guard_check(void)
         if (stack_guard[i] != STACK_FILL) { stack_alarm = 1; ++elite_canary[3]; return; }
 }
 
+/* One SPI1 DMA of the pad LED stream; 420 bytes take about 1 ms, give up after
+ * 4 ms (24 MHz ticks). The rgb_buffer bytes 0..35 are always zero. */
+static unsigned rgb_dma(const uint8_t *data, unsigned bytes)
+{
+    JL_SPI1->CON |= BIT(14);
+    __asm__ volatile("csync" ::: "memory");
+    JL_SPI1->ADR = (uint32_t)(uintptr_t)data; JL_SPI1->CNT = bytes;
+    for (uint32_t start = fm1_device_ticks(); (uint32_t)(fm1_device_ticks() - start) < 24000u * 4u;)
+        if (JL_SPI1->CON & BIT(15)) { JL_SPI1->CON |= BIT(14); return 1; }
+    return 0;
+}
+static void rgb_hold_low(void)
+{
+    for (uint32_t start = fm1_device_ticks(); (uint32_t)(fm1_device_ticks() - start) < 24u * 300u;) {}
+}
+
 static void rgb_service(void)
 {
     (void)led_level; (void)key_leds_scale; (void)scale_enabled;
     uint32_t demo = elite_demo_pads(), rest = stack_alarm ? PAD_STACK_ALARM : pad_rest[pad_mode];
-    int xox = xox_view();
+    int xox = xox_view(), head = xox_head;
     for (unsigned p = 0; p < 16; ++p) {
         uint32_t c = rest;
-        if (xox) c = (key_leds_forced >> xox_step_key[p]) & 1u ? PAD_STEP_ON : stack_alarm ? PAD_STACK_ALARM : PAD_STEP_OFF;
+        if (xox) {
+            unsigned set = (key_leds_forced >> xox_step_key[p]) & 1u;
+            if ((int)p == head) c = set ? PAD_STEP_HEAD_OFF : PAD_STEP_HEAD_ON;   /* SHRUB's LED is inverted there */
+            else c = set ? PAD_STEP_ON : stack_alarm ? PAD_STACK_ALARM : PAD_STEP_OFF;
+        }
         rgb_set(p, (pad_vel[p] || (demo & (1u << p))) ? PAD_TOUCH : c);
     }
     uint32_t now = fm1_device_ticks();
@@ -608,13 +662,17 @@ static void rgb_service(void)
     shrub_lcd_finish();
     rgb_last = now;
     JL_IOMAP->CON1 |= BIT(4); JL_SPI1->BAUD = 8;
-    JL_SPI1->CON |= BIT(14);
-    __asm__ volatile("csync" ::: "memory");
-    JL_SPI1->ADR = (uint32_t)(uintptr_t)rgb_buffer; JL_SPI1->CNT = sizeof rgb_buffer;
-    /* 420 bytes take about 1 ms; give up after 4 ms (24 MHz ticks). */
-    unsigned ok = 0;
-    for (uint32_t start = fm1_device_ticks(); (uint32_t)(fm1_device_ticks() - start) < 24000u * 4u;)
-        if (JL_SPI1->CON & BIT(15)) { JL_SPI1->CON |= BIT(14); ok = 1; break; }
+    /* The LEDs only start a frame after the data line has been low for their reset
+     * time (up to about 280 us on newer parts), and latch it after the same time.
+     * Taking the line over from the display can leave it high for a moment, and
+     * the 36 leading zero bytes are only about 45 us: that glitch was then read as
+     * a data bit, which shifted the whole frame (every pad flickered, pad 1 caught
+     * the spare bit). So: drive the line low with the zero bytes, keep it low for
+     * 300 us, send the frame, keep it low for 300 us, then give the line back. */
+    unsigned ok = rgb_dma(rgb_buffer, 36);
+    rgb_hold_low();
+    ok &= rgb_dma(rgb_buffer, sizeof rgb_buffer);
+    rgb_hold_low();
     JL_IOMAP->CON1 &= ~BIT(4); JL_SPI1->BAUD = 4;
     if (ok) rgb_dirty = 0;
 }
@@ -717,17 +775,17 @@ extern uint8_t __elite_bss_u_start[], __elite_bss_u_end[];
 /* Firmware name for M-Flasher, which reads it from app.bin:
  *  - "SMK-37 Elite_933" is the MODEL_NNN form every M-Flasher understands
  *    (shown as "SMK-37 Elite 933"; 933 sorts above SHRUB's own FM-1_901);
- *  - "SMK-37 ELITE SHRB 1.59.9" is the full name (SHRUB 1.59, port build 9),
+ *  - "SMK-37 ELITE SHRB 1.60.11" is the full name (SHRUB 1.60, port build 11),
  *    shown by an M-Flasher with the rule in tools/m-flasher-shrb.patch. */
 #ifndef ELITE_DEMO
 #define ELITE_DEMO 0
 #endif
 #if ELITE_DEMO   /* self-playing demo build: "SMK-37 Elite 939" in M-Flasher */
 static const char elite_ident[] __attribute__((aligned(4))) =
-    "SMK-37 Elite_939\0SMK-37 ELITE SHRB 1.59.9";
+    "SMK-37 Elite_939\0SMK-37 ELITE SHRB 1.60.11";
 #else
 static const char elite_ident[] __attribute__((aligned(4))) =
-    "SMK-37 Elite_933\0SMK-37 ELITE SHRB 1.59.9";
+    "SMK-37 Elite_933\0SMK-37 ELITE SHRB 1.60.11";
 #endif
 volatile const char *elite_ident_ref;
 volatile int elite_format_result;
@@ -742,7 +800,7 @@ void elite_panel_init(void)
     memcpy(__elite_data_start, __elite_data_load, (size_t)(__elite_data_end - __elite_data_start));
     stack_guard_init();
     for (unsigned i = 0; i < EB_COUNT; ++i) phys_target[i] = NO_BUTTON;
-    elite_canary[0] = 0x454C4954u; elite_canary[1] = 0x45313539u;
+    elite_canary[0] = 0x454C4954u; elite_canary[1] = 0x45313630u;
     elite_ident_ref = elite_ident;
     SHRUB_HELD_KEYS = 0; SHRUB_HELD_BUTTONS = 0;
     xip_plain_window();
