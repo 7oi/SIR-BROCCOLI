@@ -99,3 +99,111 @@ Code is in XIP at app + 0x8AB00 (0x0208AC20, up to 0x7000 bytes).
 - Route the outer keys and BASS pads through SHRUB key events, so the arp and sequencer see all 37 keys.
 - SMK-37 Pro support (needs the hardware).
 - Upstream the firmware name rule to M-Flasher.
+
+## SHRUB V1.59
+
+The port was moved from SHRUB V1.33 to V1.59 (`FM-1_901`, SHA-256 `314a12b7…77bad`). V1.59's code is laid out
+differently (only about 2 % of app.bin is still at the same offset). Each binding was found again by
+disassembly (pi32v2-llvm `23.1.5-5`, the tested commit `60b0340`): unique 10-instruction n-grams anchor the two
+images to each other, and every site was then checked by aligning the instructions of the old and new
+function. Before any change, release 1.33.8 was rebuilt byte for byte (SHA-256 `fe9697f6…`) from a V1.33 image
+recovered from that release (the patches record their original bytes). This confirmed the method, the
+toolchain and that the Pro 016 package gives the same output as the Elite 016 one.
+
+### Patch sites and bindings (app.bin offsets)
+
+| What | V1.33 | V1.59 | Notes |
+|---|---|---|---|
+| panel tick / init | 0x11F6 / 0x15EE | 0x141C / 0x1816 | init unchanged apart from struct offsets |
+| ADC, key LED mask, key LED, button LED | 0x159A, 0x1524, 0x175E, 0x1776 | 0x17C2, 0x174C, 0x198C, 0x19A4 | |
+| LCD registers / pin block | 0x0ECC / 0x0EF8 | 0x0F9A / 0x0FC6 | pin block identical (38 bytes) |
+| LCD CS/DC writes | 0x0CB2…0x0D46 | 0x0D82…0x0E16 | same bytes, +0xD0 |
+| UART MIDI IN init cut | 0x269A → 0x271E | 0x371C → 0x37A0 | |
+| FM-1 recovery check | 0x8D58 | 0xB55C | |
+| key note call / engine note-on call / event pop call | 0xCC48 / 0xB400 / 0xCE00 | 0x10560 / 0xE626 / 0x108E0 | |
+| boot animation last row / epilogue | 0x4A68 / 0x4A70 | 0x5AFE / 0x5B06 | |
+| Flash ID check | 0x2CB8 | 0x3D3A | |
+| RES1 XIP constants / flush bound | 0xA500…0xA58E / 0xA52A | 0xD22C…0xD2BA / 0xD256 | |
+| `.data` image (→ 0x1C08000), Flash pointers | 0x8A9AC +0x10/14/18 | 0x8D6FC +0x14/18/1C | V1.59 inserted a word at +4 |
+| SRAM Flash erase/read/write | 0x1C01608/1554/163E | 0x1C0160C/1558/1642 | same code, +4 |
+| event push / pop | 0x1192 / 0x10BE | 0x13B8 / 0x12B0 | pop now also drains a second queue |
+| MIDI receive | 0xB0F0 | 0xE20C | rewritten, same arguments |
+| note on/off, engine on/off | 0xB364, 0xAF96/0xAFD4 | 0xE57A, 0xDFDC/0xDEE6 | engine now counts per note and returns a status |
+| key note builder | 0x1D1C6 | 0x22198 | |
+| LCD finish/busy/command/data, delay, fill | 0x0C76…0x0E3E | 0x0D46…0x0F0C | |
+
+Main loop frame: the panel event is at sp+176 (was sp+160), so the velocity byte is at sp+178. The keyboard
+octave is now a stack slot, sp+116 (V1.33 kept it in r6); `elite_pop_hook` reads it there.
+
+### RAM
+
+| What | V1.33 | V1.59 |
+|---|---|---|
+| panel block | 0x1C0B080 | 0x1C0A5A0, reordered: MASTER filter +8 (was +36), held keys +60 (+40), held buttons +64 (+44); new: second 32-entry queue at +28/+32 and held-button bits at +4 (SHRUB reads `[+64] \| [+4]`) |
+| MIDI out pointer | 0x1C0FEB0+56 | 0x1C0F780+124 |
+| current page | 0x1C1AE6C | 0x1C1A92C (setter app+0x2102A, ARP still 7) |
+| BSS | 0x1C0A100–0x1C70F70 | 0x1C0A160–0x1C713C4 |
+| RAM code/data copy | 0x1C73800–0x1C7B800 | 0x1C73800–0x1C7BF80 |
+| interrupt stack | 0x1C7C500–0x1C7DD00 | 0x1C7C500–0x1C7E500 |
+| second-core stack | 0x1C7DE00–0x1C7F600 | 0x1C7E600–0x1C7F600 |
+
+V1.59 uses both gaps that 1.33.8 used (0x1C70F70 and 0x1C7B800), so the layer's RAM moved:
+
+- `hw_msg` (256 bytes) → 0x1C0B300, SHRUB's TRS MIDI IN DMA buffer. It is only written by the UART init (cut
+  at 0x371C) and the DMA, and only read by polls gated on a flag that only that init sets (0x1C0B300+268).
+- `rgb_buffer` + scanner `key` state (0x3F4 bytes) → 0x1C7C100–0x1C7C500. SHRUB uses the 0x1C7C000 block only up
+  to about 0x1C7C0E4 (every reference was traced).
+- `.data` + the rest of `.bss` (about 0x710 bytes) → from 0x1C713C8, just after SHRUB's BSS. This runs about 1.5 KB
+  into the bottom of the main stack (0x1C71500–0x1C73800, 8.75 KB, size unchanged since V1.33), which leaves
+  about 7.3 KB. SHRUB fills that stack with 0x57AC57AC at boot and only checks the second-core stack.
+  `elite_panel.c` checks the 8 words above the layer's RAM on every tick: if they change, the resting pads turn
+  red and `elite_canary[3]` counts it.
+
+### Flash
+
+V1.59's preset journal has 20 sectors instead of 17: the descriptor at app+0x4DD00 holds base 0x93000,
+20 sectors, 17 in the main area and the rest at 0xFC000. app+0x628E computes the address, and the access
+check at app+0x3D58 allows SHRUB-logical 0xFC000–0xFF000. On the Elite those three sectors map 1:1 to
+physical 0xFC000–0xFEFFF (M-Flasher reserves only 0xC1000 and 0xFF000+ on the SMK-37). The format marker that
+was at 0xFC000 moves to 0xA7000. RES1 moves from 0x96000 to 0x95000 (XIP 0x02091000) to free that sector, so the
+package ends at 0xA7000 and the firmware area has to end below 0x95000 (normal build 0x949C0, demo 0x94EA0;
+`elite_flash.c` and `elite_demo.c` are built with `-Os` for this).
+
+| Physical | Content | SHRUB logical |
+|---|---|---|
+| 0x04000–0x95000 | app directory + SHRUB app.bin + Elite layer (at app+0x8D850) | — |
+| 0x95000–0xA7000 | RES1 wavetables | 0xEA000–0xFC000 |
+| 0xA7000–0xA8000 | format marker "SHRUB-ELITE-FMT2" | — |
+| 0xA8000–0xC1000 / 0xC2000–0xFB000 / 0xFB000 | storage A / B / BTIF (unchanged) | 0x93000–0xAC000 / 0xAC000–0xE5000 / 0xE9000 |
+| 0xFC000–0xFF000 | preset journal sectors 17–19 | 0xFC000–0xFF000 |
+
+Updating from 1.33.x: if 0xA7000 has no FMT2 marker but 0xFC000 has the old FMT1 marker, the journals hold only
+"SHS1" or blank sectors, and 0xFD000–0xFEFFF are blank, the first boot writes FMT2 and then erases 0xFC000.
+The saves are kept, and a power cut in between repeats the step. Anything else formats storage A, B, BTIF and
+0xFC000–0xFEFFF, as before.
+
+### New in V1.59 and checked against the Elite
+
+- A routine that restarts the audio output (app+0x1A62) drives PC0/1/2/6. These are the ALNK pins, the same on the
+  Elite.
+- MASTER smoothing now has a MIDI override (flag at 0x1C08004, `.data` +4). It is unused by the layer.
+- Held buttons and a second event queue can be driven by something other than the panel (app+0x11C0). The
+  layer still writes the panel mask at +64.
+
+### Additions after 1.59.9 was first built
+
+- KNOB BANK + `<` / `>` sends one PRESETS encoder click (event type 3, id 0, value -1 / +1).
+- X0X steps on the pads: the view is open when page (0x1C1A92C) = 9, view byte 0x1C1A913 = 1 ("X0X STEPS";
+  2 = "LIVE PADS"), and UI +100 / +104 (0x1C1A974 / 0x1C1A978) are 0. The key LED mask then comes from
+  app+0x23956: step i lights key `step_key[i]` (white keys, table app+0x5727F), XOR the playing step. Steps past
+  the pattern length stay dark. Pads send the white keys through `shrub_key` with their own owner bit (4) and
+  show `key_leds_forced` for their step.
+- The layer now starts right after SHRUB's `.data` image (app+0x8D850) to make room. The demo build ends at
+  0x94FE0, 32 bytes below RES1.
+
+### Not yet verified on hardware
+
+Build 1.59.9 passes every static check (patch disassembly, install plan against a backup, factory areas and
+boot area untouched, M-Flasher model and name), but it has not run on a unit. Check first: boot, saves (including
+an update from 1.33.8 with presets on it), velocity, octave on the outer keys, pads in every mode, DRUM pads (the
+engine now counts notes), and that the pads never turn red.

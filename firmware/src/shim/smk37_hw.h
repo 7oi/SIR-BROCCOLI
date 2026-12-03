@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: GPL-3.0-only WITH GPL-3.0-linking-exception
  * Compatibility header: builds M-VAVE's SMK-37 scanner (scan.c) inside the SHRUB
- * V1.33 image. Same names and register layout as smk37_open app/board/smk37_hw.h;
+ * V1.59 image. Same names and register layout as smk37_open app/board/smk37_hw.h;
  * board services are bound to SHRUB's own routines (shrub.h) or local helpers. */
 #ifndef SMK37_HW_H
 #define SMK37_HW_H
