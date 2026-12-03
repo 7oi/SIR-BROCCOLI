@@ -17,7 +17,7 @@
 **SHRUB** is the firmware synthesizer that **Xfer Records** created for the M-VAVE FM-1. It's a great piece of
 software, and it's a shame it only runs on that one small box.
 
-**SIR BROCCOLI** is a community port of SHRUB V1.33 to the **M-VAVE SMK-37 Elite**: 37 velocity keys,
+**SIR BROCCOLI** is a community port of SHRUB V1.59 (first released on V1.33) to the **M-VAVE SMK-37 Elite**: 37 velocity keys,
 16 RGB pads, 8 knobs, a color screen and a stack of buttons. All of SHRUB is kept as it is (engine, presets,
 screens, sequencer, arpeggiator, saves, USB). This project only replaces the hardware layer underneath it, so
 SHRUB can read the Elite's keys, pads, knobs and screen.
@@ -49,6 +49,10 @@ checked before release:
 - every binary patch is disassembled and its jump target verified (`firmware/tools/verify_build.py`);
 - the release files are **byte-identical** to what `build.sh` produces from this source.
 
+> ⚠️ **1.59.9 (SHRUB V1.59) has not been tested on hardware yet.** Every check above passes, but nobody has
+> played it on a real unit. 1.33.8 is the last release that was tested on hardware. See
+> [docs/porting-notes.md](docs/porting-notes.md#shrub-v159) for what changed, and the stack guard below.
+
 What was checked on the hardware: boot, display, clean audio, saving and loading, all 37 keys with velocity,
 chords, octave ±, SEQ / SEQ REC / SEQ PLAY, arpeggiator, the 4 pad modes and pad lights, aftertouch, knobs,
 pitch bend, USB MIDI to a DAW, and updating from one build to the next without losing saves.
@@ -62,10 +66,11 @@ pitch bend, USB MIDI to a DAW, and updating from one build to the next without l
 | 🎹 **37 keys with velocity** | The real velocity of each key reaches SHRUB's engine and its MIDI out. SHRUB itself plays its keys at a fixed 100. |
 | 🎶 **Full keyboard range** | F3–G5 are SHRUB's own keys (scale, chords, arp, sequencer). The 10 outer keys play through SHRUB's note builder (scale, chord mode, octave). |
 | 🟦 **16 RGB pads, 4 modes** | `<` / `>` cycle through **KEYS** (F3–G♯4), **HIGH** (E4–G5), **BASS** (two octaves down) and **DRUM** (General MIDI 36–51 on channel 10 plus SHRUB's voice). Pads are blue at rest and **broccoli green** when hit. |
+| 🥁 **X0X steps on the pads** | In SHRUB's drum page, X0X STEPS view (SEQ + PATCH/HOME), the 16 pads are the 16 steps, numbered as in KEYS mode, in any pad mode. A pad toggles its step and shows SHRUB's step light: amber when the step is set, with the playing step blinking through. The black keys still select the drum part. |
 | 🫳 **Pad aftertouch** | The strongest pad pressure is sent as channel aftertouch, rate-limited so it doesn't flood a DAW. |
 | 🛡️ **Pad crosstalk filter** | A ghost trigger from a hard hit on a neighbouring pad is ignored. Hits of similar strength (chords, flams) still both play. |
 | 🎛️ **8 knobs mapped to SHRUB** | K1–K4 = KNOB 1–4 · K5 = PRESETS · K6 = SELECT · K7 = ALGORITHM · K8 = MASTER volume. |
-| ⚡ **SHIFT layer** | Hold **KNOB BANK**, then K1–K8 = Reverb, Delay, Chorus, Distortion, Phaser, Flanger, Glide, Fat. |
+| ⚡ **SHIFT layer** | Hold **KNOB BANK**, then K1–K8 = Reverb, Delay, Chorus, Distortion, Phaser, Flanger, Glide, Fat, and `<` / `>` = previous / next preset. |
 | 🔁 **One-press ARP** | **ARP** always turns the arpeggiator on or off and opens its page. **KNOB BANK + ARP** gives SHRUB's original press. |
 | 🎚️ **Wheels and pedal** | Pitch wheel = pitch bend · Mod wheel = CC1 (MOD WHEEL in SHRUB's matrix) · Pedal = sustain. |
 | 💾 **Safe updates** | Saves and wavetables are kept when you install a newer build. Factory calibration is never touched. |
@@ -87,7 +92,7 @@ pitch bend, USB MIDI to a DAW, and updating from one build to the next without l
 | FX | FX |
 | SEQ / SEQ PLAY / SEQ REC | SEQ / PLAY / REC |
 | OCTAVE − / + | OCT − / + |
-| `<` / `>` | pad mode |
+| `<` / `>` | pad mode (with KNOB BANK held: previous / next preset) |
 | KNOB BANK | SHIFT (hold) |
 | FADER BANK | fader bank (faders are off in this release, see below) |
 
@@ -102,15 +107,16 @@ We'd rather tell you upfront. Every item here is a good first contribution.
 
 | Issue | Status | Details |
 |---|---|---|
-| **Faders 1–4 nerfed** | Disabled on purpose | On the Elite the faders and the pads share one analog multiplexer. Hitting the pads moves the fader readings, which used to send bursts of CUTOFF/RES/envelope changes: audio glitches, a busy screen and a CC flood in the DAW. The code is still there: build with `-DELITE_FADERS=1` to work on a proper filter. Bank A = CUTOFF / RES / ENV1 ATTACK / ENV1 RELEASE (CC 74/71/73/72), bank B = MACRO 1–4 (CC 16–19). |
+| **Faders 1–4 nerfed** | Off by default, two test builds | On the Elite the faders and the pads share one analog multiplexer. Hitting the pads moves the fader readings, which used to send bursts of CUTOFF/RES/envelope changes: audio glitches, a busy screen and a CC flood in the DAW. Test builds: `-FADERS-RAW` (`ELITE_FADERS=1`) sends every reading, so you can see the problem. `-FADERS` (`ELITE_FADERS=2`) filters: nothing is sent while a pad is held or within 80 ms of pad activity, a new position must hold for 20 ms, single steps are ignored. A fader moved while you play pads takes effect once the pads are quiet. Bank A = CUTOFF / RES / ENV1 ATTACK / ENV1 RELEASE (CC 74/71/73/72), bank B = MACRO 1–4 (CC 16–19). |
 | **Pad lights have low FPS** | Cosmetic | The pad LEDs share the SPI bus with the screen. They refresh at most every 20 ms and wait while the screen is drawing, so very fast hits may only half-flash. Sound is not affected. A fix could be a minimum "afterglow" time per hit. |
 | **Crosstalk filter vs. fast flams** | By design | A weak hit that lands within 30 ms of a hit ~1.7× stronger is treated as crosstalk and dropped. |
 | **Outer keys and BASS/DRUM pads skip the arp/sequencer** | Limitation | These notes go straight to SHRUB's note engine, so SHRUB's arpeggiator and sequencer recorder don't see them. Only F3–G5 and the KEYS/HIGH pad modes do. |
 | **No key lights** | Hardware | The Elite keyboard has no LEDs, so SHRUB's key-light feedback (scale page, sequencer cursor) isn't shown. Mirroring it on the pads caused false lights, so it was removed. |
 | **Mod wheel resolution** | Minor | Single-step changes are ignored (except at the ends) to filter pad-induced noise. |
 | **Boot label background** | Cosmetic | The `broccoli` label appears on a plain background after the splash, without the tree. |
-| **M-Flasher shows "SMK-37 Elite 933"** | Cosmetic | M-Flasher only knows `MODEL_NNN` firmware names. `firmware/tools/m-flasher-shrb.patch` adds a rule for the full name `SMK-37 ELITE SHRB 1.33.8`. The demo shows as `939`. |
-| **SMK-37 Pro** | ⚠️ Untested | No Pro unit was available. Its hardware may differ, so **don't flash a Pro** unless you're ready to debug and recover. |
+| **M-Flasher shows "SMK-37 Elite 933"** | Cosmetic | M-Flasher only knows `MODEL_NNN` firmware names. `firmware/tools/m-flasher-shrb.patch` adds a rule for the full name `SMK-37 ELITE SHRB 1.59.9`. The demo shows as `939`. |
+| **SMK-37 Pro** | ⚠️ Little tested | 1.33.8 has been reported working on a Pro. The Pro's own M-VAVE package (`SMK-37 Pro_016`) gives byte-identical builds. Keep a backup and m-bootloader ready. |
+| **Red pads at rest (1.59.9)** | Watch for it | SHRUB V1.59 needs more RAM than V1.33, so part of the port's RAM is taken from the bottom of SHRUB's main stack. If the stack ever grows into it, the resting pads turn red and stay red until power-off. Please report it, with what you were doing. |
 | **Bluetooth MIDI, SHRUB editor over USB** | Untested | They come from SHRUB unchanged but were not checked on the Elite. |
 | **No TRS MIDI IN** | Hardware | The Elite has no MIDI input jack, so SHRUB's UART MIDI input is switched off. |
 
@@ -128,11 +134,13 @@ flash backup taken right after.
    anything, even after a bad flash.
 2. Download **[M-Flasher](https://github.com/jvitkauskas/m-flasher)**.
 3. Connect the Elite and run **BACKUP FULL FLASH**, then keep that file somewhere safe.
-4. From [Releases](../../releases), get `SIR-BROCCOLI-1.33.8-SMK37-Elite.fwsc` (or the `-DEMO` file).
+4. From [Releases](../../releases), get `SIR-BROCCOLI-1.59.9-SMK37-Elite.fwsc` (or the `-DEMO` file).
 5. In M-Flasher choose **FLASH FIRMWARE**, select the file and check the plan before you flash:
-   - normal build: **9 sectors**, 4 runs, `0x04000–0x91FFF` (the demo writes 10, up to `0x92FFF`);
+   - the package covers `0x04000–0xA6FFF` (firmware + wavetables). Nothing at or above `0xA7000` is written;
    - bootloader, calibration, presets and MAC must stay **untouched**.
 6. Flash. The first boot of SIR BROCCOLI prepares SHRUB's storage once. Later updates keep your saves.
+   Updating from 1.33.x also keeps your saves: the first boot moves the storage marker and frees the three sectors
+   SHRUB V1.59 adds to its preset journal. Going back from 1.59.x to 1.33.x formats the storage.
 
 **Never use the shrub.audio installer on the Elite**: it is made for the FM-1.
 
@@ -145,18 +153,23 @@ flash backup taken right after.
 You need:
 
 - **pi32v2-llvm**: [jvitkauskas/pi32v2-llvm](https://github.com/jvitkauskas/pi32v2-llvm) (tested at commit
-  `60b0340`). `TC` must point to its `bin` folder (`clang`, `ld.lld`, `llvm-nm`, `llvm-objdump`).
+  `60b0340`, the prebuilt release `pi32v2-23.1.5-5`). `TC` must point to its `bin` folder (`clang`, `ld.lld`,
+  `llvm-nm`, `llvm-objdump`, `llvm-objcopy`).
 - **Python 3**.
 - The two original firmware packages, which are not in this repository:
-  - SHRUB V1.33 for the FM-1 (`.fwsc`, from shrub.audio), SHA-256
-    `3f9148e69d52b7bcc07f01de36156b82a012285de3f361aec5a1fd0b598b9838`
-  - SMK-37 Elite 016 (`.fwsc`, from M-VAVE), SHA-256
-    `b2ee38abfef3ae922e4eecdb8a551e14345300ae6f270265feacd33b6ef99cb6`
+  - SHRUB V1.59 for the FM-1 (`.fwsc`, from shrub.audio), SHA-256
+    `314a12b7ff0bbae6b0e084cd3188b5f557b3be014448ba793d506e4e68377bad`
+  - one M-VAVE package (`.fwsc`): only its boot area, `ota.bin` and header are used, and both give the same
+    output:
+    - SMK-37 Elite 016, SHA-256 `b2ee38abfef3ae922e4eecdb8a551e14345300ae6f270265feacd33b6ef99cb6`
+    - SMK-37 Pro 016, SHA-256 `2d98ce72530e71d617384963423820536f094501299e2cfec0a8d3c3fb6bcfb0`
 
 ```sh
 cd firmware
-TC=/path/to/pi32v2-llvm/bin ./build.sh SHRUB-V1.33.fwsc SMK-37_Elite_016.fwsc out
-TC=/path/to/pi32v2-llvm/bin ELITE_DEMO=1 ./build.sh SHRUB-V1.33.fwsc SMK-37_Elite_016.fwsc out-demo
+TC=/path/to/pi32v2-llvm/bin ./build.sh SHRUB-V1.59.fwsc SMK-37_Elite_016.fwsc out
+TC=/path/to/pi32v2-llvm/bin ELITE_DEMO=1 ./build.sh SHRUB-V1.59.fwsc SMK-37_Elite_016.fwsc out-demo
+TC=/path/to/pi32v2-llvm/bin ELITE_FADERS=1 ./build.sh SHRUB-V1.59.fwsc SMK-37_Elite_016.fwsc out-faders-raw
+TC=/path/to/pi32v2-llvm/bin ELITE_FADERS=2 ./build.sh SHRUB-V1.59.fwsc SMK-37_Elite_016.fwsc out-faders
 python3 tools/verify_build.py out "$TC"        # every patch site disassembled and checked
 ```
 
@@ -167,7 +180,7 @@ To check an install plan against a backup **before** flashing (uses M-Flasher's 
 
 ```sh
 cd tools/mfcheck && cargo build --release
-./target/release/mfcheck ../../firmware/out/SHRUB-Elite-V133-b8.fwsc my-backup.bin
+./target/release/mfcheck ../../firmware/out/SHRUB-Elite-V159-b9.fwsc my-backup.bin
 ```
 
 ### How it works (short version)
@@ -184,7 +197,7 @@ cd tools/mfcheck && cargo build --release
 
 ### Where to start
 
-- A smart fader filter (median / hysteresis, or ignore the faders while pads are held) → bring the faders back.
+- Tune the fader filter (`ELITE_FADERS=2`) on hardware, then make it the default.
 - Pad LED afterglow → nicer fast playing.
 - Route the outer keys and BASS pads through SHRUB's key events → arp and sequencer on all 37 keys.
 - SMK-37 Pro support (needs someone with the hardware).

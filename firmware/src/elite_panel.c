@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: GPL-3.0-only WITH GPL-3.0-linking-exception
- * SHRUB V1.33 on the M-VAVE SMK-37 Elite: panel layer.
+ * SHRUB V1.59 on the M-VAVE SMK-37 Elite: panel layer.
  * Replaces SHRUB's FM-1 scanner, LEDs, analog inputs and display setup with the
  * Elite board (M-VAVE smk37_open scanner, LED map and display init). Events are
  * delivered in SHRUB's own panel format, so every SHRUB page and shortcut works
@@ -30,8 +30,8 @@ unsigned smk37_pad_history_step(int16_t h[4], int value)
 
 /* ------------------------------------------------------------ calibration */
 /* USRTRIM (Flash 0xC1000) through XIP once the plaintext window is open. The
- * window (start = relocated RES1) is programmed exactly as SHRUB does at 0xA4F4. */
-#define XIP_PLAIN_START 0x02092000u
+ * window (start = relocated RES1) is programmed exactly as SHRUB does at 0xD220. */
+#define XIP_PLAIN_START 0x02091000u
 #define USRTRIM_XIP     (0x02000000u + 0xC1000u - 0x4000u)
 #define TRIM_BYTES      548u
 
@@ -92,12 +92,14 @@ static const uint8_t encoder_map[7] = {3, 4, 5, 6, 0, 1, 2};
 /* SHIFT (KNOB BANK held) + K1..K8: SHRUB factory CCs, absolute 0..127. */
 static const uint8_t shift_cc[8] = {91 /*REVERB*/, 94 /*DELAY*/, 93 /*CHORUS*/, 92 /*DISTORTION*/,
                                     95 /*PHASER*/, 102 /*FLANGER*/, 5 /*GLIDE*/, 79 /*FAT*/};
-/* Faders 1-4 are off in this release (ELITE_FADERS 0). They share the analog
- * multiplexer with the pads: on the units tested, pad pressure moves the fader
- * readings, so with the faders on, every pad hit sent a burst of CUTOFF/RES/
- * envelope changes (audible glitches, busy screen, CC floods in the DAW). Build
- * with -DELITE_FADERS=1 to turn them back on, e.g. to work on a filter for it.
- * FADER BANK still switches the bank (and its LED) so the mapping is kept. */
+/* Faders 1-4 share the analog multiplexer with the pads: on the units tested,
+ * pad pressure moves the fader readings, so sending every reading turned each
+ * pad hit into a burst of CUTOFF/RES/envelope changes (audible glitches, busy
+ * screen, CC floods in the DAW).
+ *   ELITE_FADERS 0  faders off (default release). FADER BANK still switches the
+ *                   bank (and its LED) so the mapping is kept.
+ *   ELITE_FADERS 1  raw: every reading is sent, as before (shows the problem).
+ *   ELITE_FADERS 2  filtered, see fader_service(). */
 #ifndef ELITE_FADERS
 #define ELITE_FADERS 0
 #endif
@@ -119,8 +121,13 @@ static uint8_t button_count[14];     /* physical buttons held per SHRUB button *
 static uint8_t phys_target[EB_COUNT];
 static uint32_t phys_held;
 static uint8_t master = 127, fader_bank, pad_mode, pedal_down;
-#if ELITE_FADERS
+#if ELITE_FADERS == 1
 static uint8_t fader_seen;
+#elif ELITE_FADERS == 2
+/* Filtered faders: readings are kept here and sent by fader_service() from the
+ * panel tick. 255 = no reading yet / position not taken over yet. */
+static uint8_t fader_raw[4] = {255, 255, 255, 255}, fader_sent[4] = {255, 255, 255, 255};
+static uint32_t fader_moved[4], fader_last_send[4], pad_activity;
 #endif
 static uint8_t pad_notes[16][5], pad_count[16];
 /* Pad pressure -> one channel aftertouch: the highest pressure of the pads held,
@@ -141,7 +148,7 @@ static uint32_t last_scan;
 /* Keys outside F3..G5 (Elite keys 0-4 and 32-36) go through SHRUB's own note
  * builder (scale, chord mode, octave) and note on/off, like the centre keys. */
 static uint8_t extra_notes[10][5], extra_count[10];
-volatile int32_t elite_octave;       /* written by elite_pop_hook (r6) */
+volatile int32_t elite_octave;       /* written by elite_pop_hook (main loop sp+116) */
 volatile uint8_t elite_velocity;     /* consumed by elite_noteon_vel */
 
 static void shrub_button(unsigned id, unsigned down)
@@ -213,9 +220,32 @@ static int bass_octave(void)
 }
 
 /* One pad pressed (velocity 1..127) or released (0) in the current mode. */
+/* SHRUB's drum page, X0X STEPS view: the pads become the 16 steps, numbered as
+ * in KEYS mode. Pad p plays the white key of step p (SHRUB toggles the step, as
+ * from the keyboard), whatever the pad mode, and shows SHRUB's light for that
+ * key: set steps lit, the playing step inverted. The black keys still select
+ * the drum part. A pad keeps the key it pressed until it is released. */
+static const uint8_t xox_step_key[16] = {0, 2, 4, 6, 7, 9, 11, 12, 14, 16, 18, 19, 21, 23, 24, 26};
+static uint8_t pad_xox_key[16];      /* key id + 1 held by a pad in the X0X view, 0 = none */
+#define OWNER_XOX 4u
+static int xox_view(void)
+{
+    return SHRUB_PAGE == SHRUB_PAGE_DRUM && SHRUB_DRUM_VIEW == SHRUB_DRUM_X0X
+        && !SHRUB_UI_MODE_A && !SHRUB_UI_MODE_B;
+}
+
 static void pad_play(unsigned p, unsigned velocity)
 {
     unsigned v = velocity < 2 ? 2 : velocity;
+    if (pad_xox_key[p]) {
+        if (!velocity) { shrub_key(pad_xox_key[p] - 1u, OWNER_XOX, 0); pad_xox_key[p] = 0; }
+        return;
+    }
+    if (velocity && !pad_count[p] && xox_view()) {
+        pad_xox_key[p] = (uint8_t)(xox_step_key[p] + 1u);
+        shrub_key(xox_step_key[p], OWNER_XOX, velocity);
+        return;
+    }
     switch (pad_mode) {
     case PAD_BASS:
         if (velocity) {
@@ -342,6 +372,9 @@ void smk37_control_event(unsigned kind, unsigned id, int value)
         else extra_key(id, (unsigned)value);
         break;
     case SMK37_PAD:
+#if ELITE_FADERS == 2
+        pad_activity = fm1_device_ticks();    /* before the crosstalk filter: ghosts count too */
+#endif
         if (id >= 16) break;
         if (pad_crosstalk(id, (unsigned)value)) break;
         pad_vel[id] = (uint8_t)value;
@@ -349,7 +382,10 @@ void smk37_control_event(unsigned kind, unsigned id, int value)
         pad_play(id, (unsigned)value);
         break;
     case SMK37_PRESSURE:
-        if (id < 16 && pad_vel[id] && pad_mode != PAD_DRUM) { pad_pressure[id] = (uint8_t)value; at_dirty = 1; }
+#if ELITE_FADERS == 2
+        pad_activity = fm1_device_ticks();
+#endif
+        if (id < 16 && pad_vel[id] && pad_mode != PAD_DRUM && !pad_xox_key[id]) { pad_pressure[id] = (uint8_t)value; at_dirty = 1; }
         break;
     case SMK37_BUTTON: {
         if (id >= EB_COUNT) break;
@@ -361,12 +397,22 @@ void smk37_control_event(unsigned kind, unsigned id, int value)
             case EB_KNOB_BANK: smk37_led(EB_KNOB_BANK, 1); break;
             case EB_FADER_BANK:
                 fader_bank ^= 1;
-#if ELITE_FADERS
+#if ELITE_FADERS == 1
                 fader_seen = 0;
+#elif ELITE_FADERS == 2
+                for (unsigned i = 0; i < 4; ++i) fader_sent[i] = 255;
 #endif
                 show_banks(); break;
-            case EB_LEFT: pad_mode_step(-1); break;
-            case EB_RIGHT: pad_mode_step(1); break;
+            /* < / >: pad mode. SHIFT (KNOB BANK held) + < / >: previous / next
+             * preset, as one click of SHRUB's PRESETS knob (K5). */
+            case EB_LEFT:
+                if (SHIFT_HELD()) shrub_event_push(SHRUB_EV_ENCODER, 0, 0xFFu);
+                else pad_mode_step(-1);
+                break;
+            case EB_RIGHT:
+                if (SHIFT_HELD()) shrub_event_push(SHRUB_EV_ENCODER, 0, 1u);
+                else pad_mode_step(1);
+                break;
             case EB_ARP:
                 /* SHRUB: the first ARP press opens the arp page, the next one
                  * turns the arp on or off. Here ARP always switches it (the
@@ -411,11 +457,16 @@ void smk37_control_event(unsigned kind, unsigned id, int value)
     }
     case SMK37_FADER:
         if (id < 4) {
-#if ELITE_FADERS
+#if ELITE_FADERS == 1
             /* The first reading after start or a bank change only sets the position. */
             unsigned mask = 1u << id;
             if (fader_seen & mask) midi3(0xB0, fader_cc[fader_bank][id], (unsigned)value);
             fader_seen |= (uint8_t)mask;
+#elif ELITE_FADERS == 2
+            unsigned v = value < 0 ? 0u : value > 127 ? 127u : (unsigned)value;
+            int dv = (int)v - fader_raw[id];
+            if (fader_raw[id] == 255 || dv > 1 || dv < -1) fader_moved[id] = fm1_device_ticks();
+            fader_raw[id] = (uint8_t)v;
 #endif
         } else if (id == 4) {
             unsigned v = (unsigned)value;
@@ -441,6 +492,7 @@ void smk37_control_event(unsigned kind, unsigned id, int value)
 }
 
 /* ------------------------------------------------------------------- LEDs */
+volatile uint32_t elite_canary[4];
 static uint32_t key_leds_forced, key_leds_scale;
 static uint8_t scale_enabled;
 static uint8_t rgb_buffer[420] __attribute__((aligned(4), section(".bss.window_b")));
@@ -456,18 +508,18 @@ static const uint8_t button_led[14] = {
     [SB_OCT_DOWN] = EB_OCT_DOWN, [SB_OCT_UP] = EB_OCT_UP,
 };
 
-/* app+0x1776: button LED. */
+/* app+0x19A4 [V1.33 0x1776]: button LED. */
 void elite_led_button(unsigned id, unsigned on)
 {
     if (id < 14) smk37_led(button_led[id], on);
 }
-/* app+0x175E: one key LED (sounding notes, cursor). */
+/* app+0x198C [0x175E]: one key LED (sounding notes, cursor). */
 void elite_led_key(unsigned id, unsigned on)
 {
     if (id > 26) return;
     if (on) key_leds_forced |= 1u << id; else key_leds_forced &= ~(1u << id);
 }
-/* app+0x1524: r0 = LED brightness (0, 24..144), r1 = 0 when nothing is lit,
+/* app+0x174C [0x1524]: r0 = LED brightness (0, 24..144), r1 = 0 when nothing is lit,
  * r2 = 27-bit key mask (scale / layout), r3 = group. */
 static uint8_t led_level = 96;
 void elite_led_keys_mask(unsigned level, unsigned time_b, unsigned mask, unsigned group)
@@ -495,13 +547,47 @@ static void rgb_set(unsigned id, uint32_t rgb)
  * new LED frame on every change. Levels stay within the M-VAVE firmware's own
  * range (at most 0x30 a channel), which keeps the USB supply quiet. */
 #define PAD_TOUCH 0x183008u
+#define PAD_STACK_ALARM 0x300000u
+#define PAD_STEP_ON  0x281800u   /* X0X view: step set (amber) */
+#define PAD_STEP_OFF 0x000208u   /* X0X view: step not set */
 static const uint32_t pad_rest[PAD_MODES] = {0x000420u, 0x000C20u, 0x080220u, 0x001218u};
+
+/* Main stack guard. On SHRUB V1.59 the layer's RAM (RAMA in shrub_v159.ld)
+ * reaches about 1.5 KB into the bottom of SHRUB's main stack (0x1C71500-
+ * 0x1C73800), which SHRUB fills with 0x57AC57AC at boot. If SHRUB ever runs the
+ * stack down to the words just above RAMA, the resting pads turn red for good
+ * (and elite_canary[3] counts the hit): please report it. */
+extern uint8_t __elite_bss_end[];
+#define MAIN_STACK_LOW 0x01C71500u
+#define STACK_FILL     0x57AC57ACu
+#define GUARD_WORDS    8u
+static const volatile uint32_t *stack_guard;
+static uint8_t stack_alarm;
+static void stack_guard_init(void)
+{
+    uintptr_t a = ((uintptr_t)__elite_bss_end + 3u) & ~(uintptr_t)3u;
+    if (a < MAIN_STACK_LOW) a = MAIN_STACK_LOW;
+    stack_guard = (const volatile uint32_t *)a;
+    for (unsigned i = 0; i < GUARD_WORDS; ++i)
+        if (stack_guard[i] != STACK_FILL) { stack_guard = 0; break; }   /* no fill: nothing to watch */
+}
+static void stack_guard_check(void)
+{
+    if (!stack_guard || stack_alarm) return;
+    for (unsigned i = 0; i < GUARD_WORDS; ++i)
+        if (stack_guard[i] != STACK_FILL) { stack_alarm = 1; ++elite_canary[3]; return; }
+}
+
 static void rgb_service(void)
 {
-    (void)led_level; (void)key_leds_forced; (void)key_leds_scale; (void)scale_enabled;
-    uint32_t demo = elite_demo_pads();
-    for (unsigned p = 0; p < 16; ++p)
-        rgb_set(p, (pad_vel[p] || (demo & (1u << p))) ? PAD_TOUCH : pad_rest[pad_mode]);
+    (void)led_level; (void)key_leds_scale; (void)scale_enabled;
+    uint32_t demo = elite_demo_pads(), rest = stack_alarm ? PAD_STACK_ALARM : pad_rest[pad_mode];
+    int xox = xox_view();
+    for (unsigned p = 0; p < 16; ++p) {
+        uint32_t c = rest;
+        if (xox) c = (key_leds_forced >> xox_step_key[p]) & 1u ? PAD_STEP_ON : stack_alarm ? PAD_STACK_ALARM : PAD_STEP_OFF;
+        rgb_set(p, (pad_vel[p] || (demo & (1u << p))) ? PAD_TOUCH : c);
+    }
     uint32_t now = fm1_device_ticks();
     if (!rgb_dirty || (uint32_t)(now - rgb_last) < 24000u * 20u) return;
     /* SPI1 is shared with the display. Never wait for SHRUB's transfer (a full
@@ -534,7 +620,7 @@ static void rgb_service(void)
 }
 
 /* --------------------------------------------------------- analog inputs */
-/* app+0x159A: ADC read. Channel 4 was the FM-1 MASTER potentiometer (now K8),
+/* app+0x17C2 [0x159A]: ADC read. Channel 4 was the FM-1 MASTER potentiometer (now K8),
  * channel 3 the battery divider (the Elite runs on USB: report full). */
 unsigned elite_adc(unsigned channel)
 {
@@ -544,7 +630,7 @@ unsigned elite_adc(unsigned channel)
 }
 
 /* ---------------------------------------------------------------- display */
-/* Replaces the FM-1 pin setup inside app+0x0EF4 (SPI1 itself is set up by SHRUB). */
+/* Replaces the FM-1 pin setup inside app+0x0FC2 [0x0EF4] (SPI1 itself is set up by SHRUB). */
 void elite_lcd_pins(void)
 {
     /* PA2: the M-VAVE SDK drives it high at power-on and the scanner keeps it
@@ -559,7 +645,7 @@ void elite_lcd_pins(void)
     *(volatile uint32_t *)0x51020u &= ~(1u << 4);
 }
 
-/* app+0x0ECC: panel registers. Elite ST7789 setup (smk37_open lcd.inc) with
+/* app+0x0F9A [0x0ECC]: panel registers. Elite ST7789 setup (smk37_open lcd.inc) with
  * SHRUB's pixel format; sleep-out, clear and display-on stay in SHRUB. */
 void elite_lcd_regs(void)
 {
@@ -626,46 +712,79 @@ void elite_broccoli(void)
 
 /* ------------------------------------------------------------ entry points */
 extern uint8_t __elite_data_load[], __elite_data_start[], __elite_data_end[];
-extern uint8_t __elite_bss_start[], __elite_bss_end[], __elite_bss_b_start[], __elite_bss_b_end[];
-volatile uint32_t elite_canary[4];
+extern uint8_t __elite_bss_start[], __elite_bss_b_start[], __elite_bss_b_end[];
+extern uint8_t __elite_bss_u_start[], __elite_bss_u_end[];
 /* Firmware name for M-Flasher, which reads it from app.bin:
  *  - "SMK-37 Elite_933" is the MODEL_NNN form every M-Flasher understands
  *    (shown as "SMK-37 Elite 933"; 933 sorts above SHRUB's own FM-1_901);
- *  - "SMK-37 ELITE SHRB 1.33.8" is the full name (SHRUB 1.33, port build 8),
+ *  - "SMK-37 ELITE SHRB 1.59.9" is the full name (SHRUB 1.59, port build 9),
  *    shown by an M-Flasher with the rule in tools/m-flasher-shrb.patch. */
 #ifndef ELITE_DEMO
 #define ELITE_DEMO 0
 #endif
 #if ELITE_DEMO   /* self-playing demo build: "SMK-37 Elite 939" in M-Flasher */
 static const char elite_ident[] __attribute__((aligned(4))) =
-    "SMK-37 Elite_939\0SMK-37 ELITE SHRB 1.33.8";
+    "SMK-37 Elite_939\0SMK-37 ELITE SHRB 1.59.9";
 #else
 static const char elite_ident[] __attribute__((aligned(4))) =
-    "SMK-37 Elite_933\0SMK-37 ELITE SHRB 1.33.8";
+    "SMK-37 Elite_933\0SMK-37 ELITE SHRB 1.59.9";
 #endif
 volatile const char *elite_ident_ref;
 volatile int elite_format_result;
 int elite_first_boot_format(void);
 
-/* app+0x15EE: panel init. Also sets SHRUB's MASTER filter as 0x15EE did. */
+/* app+0x1816 [0x15EE]: panel init. Also sets SHRUB's MASTER filter as 0x1816 did. */
 void elite_panel_init(void)
 {
     memset(__elite_bss_start, 0, (size_t)(__elite_bss_end - __elite_bss_start));
     memset(__elite_bss_b_start, 0, (size_t)(__elite_bss_b_end - __elite_bss_b_start));
+    memset(__elite_bss_u_start, 0, (size_t)(__elite_bss_u_end - __elite_bss_u_start));
     memcpy(__elite_data_start, __elite_data_load, (size_t)(__elite_data_end - __elite_data_start));
+    stack_guard_init();
     for (unsigned i = 0; i < EB_COUNT; ++i) phys_target[i] = NO_BUTTON;
-    elite_canary[0] = 0x454C4954u; elite_canary[1] = 0x45313333u;
+    elite_canary[0] = 0x454C4954u; elite_canary[1] = 0x45313539u;
     elite_ident_ref = elite_ident;
     SHRUB_HELD_KEYS = 0; SHRUB_HELD_BUTTONS = 0;
     xip_plain_window();
     elite_format_result = elite_first_boot_format();
     smk37_scan_init();
-    *(volatile uint32_t *)0x01C0B0A4u = elite_adc(4) << 4;
+    SHRUB_MASTER_FILTER = elite_adc(4) << 4;
     last_scan = fm1_device_ticks();
     show_banks();
 }
 
-/* app+0x11F6: panel tick from SHRUB's main loop. */
+#if ELITE_FADERS == 2
+/* Filtered faders (ELITE_FADERS 2), from the panel tick:
+ *  - nothing is sent while a pad is held or within 80 ms of any pad or pad
+ *    pressure event (ghost hits included): that is when the shared multiplexer
+ *    disturbs the fader readings;
+ *  - a new position must hold (within +-1) for 20 ms before it is sent;
+ *  - changes of one step are ignored (the ends 0 and 127 always pass);
+ *  - at most one CC per fader every 10 ms.
+ * The first reading after start or a bank change only takes the position.
+ * Cost: a fader moved while pads are played is sent once the pads are quiet. */
+#define T_MS 24000u
+static void fader_service(uint32_t now)
+{
+    if ((uint32_t)(now - pad_activity) < 80u * T_MS) return;
+    for (unsigned p = 0; p < 16; ++p) if (pad_vel[p]) return;
+    for (unsigned i = 0; i < 4; ++i) {
+        unsigned v = fader_raw[i];
+        if (v == 255) continue;
+        if (fader_sent[i] == 255) { fader_sent[i] = (uint8_t)v; continue; }
+        int dv = (int)v - fader_sent[i];
+        if (!dv || ((dv == 1 || dv == -1) && v != 0 && v != 127)) continue;
+        if ((uint32_t)(now - fader_moved[i]) < 20u * T_MS) continue;
+        if ((uint32_t)(now - fader_last_send[i]) < 10u * T_MS) continue;
+        fader_sent[i] = (uint8_t)v; fader_last_send[i] = now;
+        midi3(0xB0, fader_cc[fader_bank][i], v);
+    }
+}
+#else
+static void fader_service(uint32_t now) { (void)now; }
+#endif
+
+/* app+0x141C [0x11F6]: panel tick from SHRUB's main loop. */
 void elite_tick(void)
 {
     uint32_t now = fm1_device_ticks();
@@ -673,7 +792,9 @@ void elite_tick(void)
     last_scan = now;
     smk37_scan_read();
     aftertouch_service(now);
+    fader_service(now);
     elite_demo_tick(now);
+    stack_guard_check();
     rgb_service();
     ++elite_canary[2];
 }
